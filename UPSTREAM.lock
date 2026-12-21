@@ -1,0 +1,6 @@
+# Written by tools/vendor_upstream.sh — do not edit by hand.
+robodojo_url=https://github.com/robodojo-benchmark/RoboDojo.git
+robodojo_commit=d419d611ff7c5541be986c43e63420fa70e792c8
+xpolicylab_url=https://github.com/XPolicyLab/XPolicyLab.git
+xpolicylab_commit=4973a1a674081d36e87e2840e10fa335c0a0fe4c
+xpolicylab_policies=demo_policy GPT_6_Astra_Direct_EEF Q0_Preview Mibot_RUA JoyAI_VL
