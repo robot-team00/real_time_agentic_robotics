@@ -115,6 +115,14 @@ ones in `apt-packages.txt`), and anything you wrote outside `/workspace`.
   tested it on 580.65.06. The driver belongs to the host and cannot be changed from inside a pod, so
   a pod on a 59x driver cannot run RoboDojo evaluations (physics without cameras still works).
   `rtar-simcheck` tells you which case you are in.
+- **Getting a host with the right driver:** RunPod labels each host with the CUDA version its driver
+  supports: 13.0 is driver 580, 13.2 is driver 595. When you deploy, open
+  **Additional filters → CUDA Versions** and select 13.0 only, and pick the CUDA 13.0, Ubuntu 24.04
+  version of the PyTorch template so that image and host match. Prefer a card that is not Blackwell.
+  The first thing to run on a new pod is `nvidia-smi --query-gpu=driver_version --format=csv,noheader`:
+  if it prints 59x, terminate the pod before doing anything else.
+  Tried so far: RTX PRO 4000 Blackwell (595.112.13) and RTX PRO 4500 Blackwell (595.112.07), both on
+  the CUDA 13.2 template, both crash. A driver 580 host has not been tried with this setup yet.
 - **GPUs to avoid:** A100/H100-class cards (no ray-tracing hardware, unsupported by Isaac Sim).
 - **Memory:** Isaac Sim needs 32 GB RAM as a minimum. Both authors share one GPU and one pool of RAM,
   so two simulations at once need room for both. `nvidia-smi` shows who is using the GPU.

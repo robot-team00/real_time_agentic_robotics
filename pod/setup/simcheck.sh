@@ -33,7 +33,9 @@ if [[ -z $drv ]]; then
 elif (( major >= 590 )); then
   echo "  !! driver $drv: Isaac Sim 5.1's renderer is known to crash at start-up on the 59x branch (and"
   echo "     nothing newer was validated for it). NVIDIA tested 5.1 on 580.65.06. The driver belongs to the"
-  echo "     host, so the fix is a different pod. The render test below shows what really happens here."
+  echo "     host, so the fix is a different pod: when deploying, set Additional filters > CUDA Versions to"
+  echo "     13.0 (driver 580) and use the CUDA 13.0 version of the template. The render test below shows"
+  echo "     what really happens here."
 elif (( major < 535 )); then
   echo "  !! driver $drv is older than Isaac Sim 5.1 supports (535.161 or newer)"
 else
