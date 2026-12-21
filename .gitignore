@@ -1,0 +1,25 @@
+# --- personal / machine-local: never commit -----------------------------------------------
+/.env
+.env.*
+!.env.example
+.claude/settings.local.json
+
+# --- created by the pod setup inside each author's checkout (see /workspace/README.md) -----
+/envs/
+.venv
+/RoboDojo/third_party/IsaacLab
+/RoboDojo/third_party/curobo
+# RoboDojo/Assets (link to the shared assets) and RoboDojo/eval_result/ are ignored by RoboDojo/.gitignore
+
+# --- python / editors ----------------------------------------------------------------------
+__pycache__/
+*.py[cod]
+*.egg-info/
+.ipynb_checkpoints/
+.vscode/
+.idea/
+
+# --- run outputs you probably do not want in git (keep them on /workspace; commit summaries) --
+/runs/
+/outputs/
+*.log

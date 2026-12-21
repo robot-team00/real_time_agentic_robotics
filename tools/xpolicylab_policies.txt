@@ -1,0 +1,9 @@
+# XPolicyLab policies vendored into RoboDojo/XPolicyLab/policy/ (one name per line).
+# Upstream ships 80+ policies (10k files, mostly VLA model code we do not use); we keep the
+# wiring demo plus the API-driven LLM-agent harnesses. To add another upstream policy: append its
+# directory name here, run  tools/vendor_upstream.sh --locked , then  git merge upstream .
+demo_policy
+GPT_6_Astra_Direct_EEF
+Q0_Preview
+Mibot_RUA
+JoyAI_VL

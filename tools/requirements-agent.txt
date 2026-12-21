@@ -1,0 +1,6 @@
+# Packages the stock LLM-agent harness needs in the eval-client interpreter (your envs/RoboDojo).
+# Same pins as RoboDojo/XPolicyLab/policy/GPT_6_Astra_Direct_EEF/install.sh, whose client refuses
+# to start with any other version. /workspace/setup/add_author.sh installs this file into each
+# author's overlay env; after editing it, re-run:  bash /workspace/setup/add_author.sh <you>
+openai==3.8.0
+pillow==12.3.0

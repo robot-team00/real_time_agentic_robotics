@@ -1,0 +1,8 @@
+# System packages reinstalled by bootstrap.sh after every pod restart (the root disk is wiped).
+# Build tools + headless GL/Vulkan runtime for Isaac Sim (from RoboDojo's Dockerfile) + everyday tools.
+build-essential cmake ninja-build pkg-config
+git git-lfs wget curl ca-certificates openssh-client
+ffmpeg netcat-openbsd
+libgl1 libglu1-mesa libglib2.0-0 libx11-6 libxext6 libxrender1 libsm6 libice6
+libxrandr2 libxi6 libxcursor1 libxinerama1 libegl1 libvulkan1 vulkan-tools libxt6
+tmux zstd pigz pv rsync bc jq unzip less nano vim htop psmisc file

@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# Persist the SHARED simulation env (/opt/rtar) to /workspace after you changed it. Not needed for
+# packages installed into your personal overlay venv (those already live on /workspace).
+exec bash /workspace/setup/env_snapshot.sh save

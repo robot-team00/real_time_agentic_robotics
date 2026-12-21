@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+# Start Claude Code as one author:   claude-<author> [--tmux] [claude args...]
+#                              or:   rtar-claude <author> [--tmux] [claude args...]
+# Each author gets their own Claude login/settings/history (CLAUDE_CONFIG_DIR), their own working
+# directory + git branch, and their own Python overlay env. Safe to run right after a pod restart:
+# it repairs the links it needs and restores the simulation environment in the background.
+set -euo pipefail
+source /workspace/setup/lib.sh
+self=$(basename "$0"); name=${self#claude-}
+if [[ $name == "$self" ]]; then name=${1:-}; shift || true; fi
+[[ -n $name && -f $RTAR_SETUP/authors/$name.conf ]] || rtar_die "usage: rtar-claude <author> [--tmux] [claude args]   (authors: $(ls "$RTAR_SETUP/authors" | sed -n 's/\.conf$//p' | xargs))"
+
+if [[ ${1:-} == --tmux ]]; then                 # keep the session alive across SSH disconnects
+  shift
+  if [[ -z ${TMUX:-} ]]; then
+    cmd="$RTAR_SETUP/bin/rtar-claude $name"
+    for a in "$@"; do cmd+=" $(printf '%q' "$a")"; done     # no arguments -> nothing appended
+    exec tmux new-session -A -s "claude-$name" "$cmd"
+  fi
+fi
+
+bash "$RTAR_SETUP/bootstrap.sh" --fast
+if [[ ! -f $RTAR_READY ]]; then
+  if ! tmux has-session -t rtar-bootstrap 2>/dev/null; then
+    tmux new-session -d -s rtar-bootstrap "bash $RTAR_SETUP/bootstrap.sh 2>&1 | tee -a $RTAR_LOG_DIR/bootstrap.log"
+  fi
+  rtar_warn "the pod was restarted: the simulation environment is being restored in the background (~5 min)."
+  rtar_warn "Claude starts now; simulations work once  /opt/rtar/.ready  exists (watch: tmux attach -t rtar-bootstrap)."
+fi
+
+# shellcheck disable=SC1091
+source "$RTAR_SETUP/activate.sh" "$name"
+# Started from a shell-<author> session? Remove the keys that came from .env again, so a robot-agent
+# ANTHROPIC_API_KEY can never switch Claude Code itself to pay-per-use API billing.
+for _v in ${RTAR_KEY_VARS:-}; do unset "$_v"; done; unset RTAR_KEY_VARS _v
+cd "$RTAR_AUTHOR_DIR"
+mkdir -p "$CLAUDE_CONFIG_DIR"
+exec "$HOME/.local/bin/claude" "$@"

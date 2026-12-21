@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# Open an interactive shell as one author (env + API keys loaded):   shell-<author>   or   rtar-shell <author>
+set -euo pipefail
+source /workspace/setup/lib.sh
+self=$(basename "$0"); name=${self#shell-}
+if [[ $name == "$self" ]]; then name=${1:-}; shift || true; fi
+[[ -n $name && -f $RTAR_SETUP/authors/$name.conf ]] || rtar_die "usage: rtar-shell <author>   (authors: $(ls "$RTAR_SETUP/authors" | sed -n 's/\.conf$//p' | xargs))"
+bash "$RTAR_SETUP/bootstrap.sh" --fast
+rc=$(mktemp /tmp/rtar-shell-rc.XXXXXX)
+cat > "$rc" <<RC
+[ -f ~/.bashrc ] && source ~/.bashrc
+source $RTAR_SETUP/activate.sh $name --with-keys
+cd "\$RTAR_AUTHOR_DIR"
+rm -f $rc
+RC
+exec bash --rcfile "$rc" -i

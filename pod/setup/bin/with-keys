@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# Run ONE command with the current author's API keys (from <author>/.env) in its environment:
+#     with-keys bash scripts/robodojo.sh eval ...
+# Used from inside claude-<author> sessions, whose own environment deliberately has no API keys.
+set -euo pipefail
+: "${RTAR_AUTHOR_DIR:?not inside an author environment — start with claude-<author> or shell-<author>}"
+[[ $# -gt 0 ]] || { echo "usage: with-keys <command> [args...]" >&2; exit 2; }
+if [[ -f $RTAR_AUTHOR_DIR/.env ]]; then set -a; source "$RTAR_AUTHOR_DIR/.env"; set +a; fi
+exec "$@"
