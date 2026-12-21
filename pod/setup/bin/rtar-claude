@@ -24,7 +24,7 @@ if [[ ! -f $RTAR_READY ]]; then
   if ! tmux has-session -t rtar-bootstrap 2>/dev/null; then
     tmux new-session -d -s rtar-bootstrap "bash $RTAR_SETUP/bootstrap.sh 2>&1 | tee -a $RTAR_LOG_DIR/bootstrap.log"
   fi
-  rtar_warn "the pod was restarted: the simulation environment is being restored in the background (~5 min)."
+  rtar_warn "the pod was restarted: the simulation environment is being restored in the background (about 2 minutes)."
   rtar_warn "Claude starts now; simulations work once  /opt/rtar/.ready  exists (watch: tmux attach -t rtar-bootstrap)."
 fi
 

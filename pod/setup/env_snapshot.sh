@@ -3,7 +3,7 @@
 # The network volume does ~950 MB/s on big files but only ~50 small files/s, and Isaac Sim is
 # ~300k small files, so the environment runs from local disk and is persisted as a tar.zst.
 #
-#   bash /workspace/setup/env_snapshot.sh save      after changing the SHARED env (pip install into it)
+#   bash /workspace/setup/env_snapshot.sh save      after changing the SHARED env (about 1.5 minutes)
 #   bash /workspace/setup/env_snapshot.sh restore   done automatically by bootstrap.sh after a restart
 #   bash /workspace/setup/env_snapshot.sh list
 set -euo pipefail
@@ -41,7 +41,7 @@ case ${1:-} in
     cur=$(cat "$RTAR_SNAP_DIR/CURRENT" 2>/dev/null) || rtar_die "no snapshot recorded in $RTAR_SNAP_DIR/CURRENT"
     [[ -f $RTAR_SNAP_DIR/$cur ]] || rtar_die "snapshot file missing: $RTAR_SNAP_DIR/$cur"
     if [[ -f $RTAR_READY && ${2:-} != --force ]]; then rtar_log "$RTAR_LOCAL already present (use: restore --force)"; exit 0; fi
-    rtar_log "restoring $cur -> $RTAR_LOCAL (about 3 minutes) ..."
+    rtar_log "restoring $cur -> $RTAR_LOCAL (about 2 minutes) ..."
     t0=$SECONDS
     rm -rf "$RTAR_LOCAL"; mkdir -p "$(dirname "$RTAR_LOCAL")"
     base=$(basename "$RTAR_LOCAL")
