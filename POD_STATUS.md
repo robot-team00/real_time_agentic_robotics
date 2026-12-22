@@ -25,8 +25,9 @@ agent's model, this file is right. The prompts for the first session are here. T
   the Claude Messages API, which is the default and the same code in both branches. The client
   was tested without a key, against a local stand-in for the API, by itself and in the simulator.
   See "The model".
-- **The real model has not been called, and no experiment has been run.** Neither author's `.env`
-  holds a key.
+- **One episode has run on the real model**, from rah's directory: `general_pickup` on Sonnet 5.6,
+  capped at 10 calls, succeeded after 7 calls for about $0.16. No experiment has been run, and
+  cho's `.env` holds no key yet.
 - **In cho's environment the Anthropic SDK was installed. Nothing has been run there.**
 - **`main`, `rah` and `cho` are identical.** Individual research has not started.
 - Some things are wrong or different here. None blocks work. They are under "Known problems".
@@ -56,10 +57,11 @@ with the same client. It is the same code in all branches.
 **What has been run, and what has not.** The client was tested without a key, against a local
 stand-in for the API (`tools/fake_claude_api.py`): 31 offline tests of the client and of the
 agent's loop, and episodes of `general_pickup` in the simulator, all from rah's directory
-("What was checked on this pod"). **No call to the real Claude API has been made**, because
-neither author's `.env` holds a key. What the model answers, how long a call takes and what it
-costs are therefore still unknown, and so is whether the real API accepts every request: the
-stand-in was written from the documentation. Expect to debug the first real run.
+("What was checked on this pod"). **One episode has run on the real API** (2026-12-22, rah's key, Sonnet 5.6, effort `medium`,
+capped at 10 calls): every request was accepted, the task succeeded after 7 calls, and the cache
+was read on every call after the first. Latency per call was 2.6 to 4.1 s for five calls and 21 s
+and 41 s for the two in which the model thought for long; about 1.8 s of every call passed before
+the first event. It cost about $0.16. One episode is not a baseline.
 
 **Where the code is.**
 
@@ -196,13 +198,13 @@ All of it as author rah on 2026-12-22, with no other simulation running. The raw
 | The same with the stand-in rejecting the key | the agent stops with `HTTP 401 ... invalid x-api-key`, the simulator process ends by itself and the run exits with code 1 after 2 min 57 s (Known problems, 11) |
 | `stack_bowls` with the demo policy after the change to the eval client's `main.py` | all 800 steps, `_result.json` without an `error` entry; 4 min 30 s |
 | An agent run without a key | stops after 12 s, before the simulator starts, with `[CLIENT][ERROR] No model key` and exit code 1 |
+| `general_pickup` on the real Claude Sonnet 5.6, capped at 10 calls | success after 7 model calls and 5 min 20 s in all; 79 s of that were model calls. 87,017 input tokens read from the cache, 21,624 written, 10,026 output tokens, about $0.16. Transcript in `agent_traces/20261222T141449Z/` |
 | Network from the pod | the Claude API answers (HTTP 401 without a key), PyPI answers, and GitHub can be read with rah's key (each checkout has its own) |
 
 ## Not checked on this pod
 
 - Anything in cho's environment. Only the Anthropic SDK was installed there.
-- The agent with the real model. No call to the Claude API with a key has been made, so real
-  latency, real cost and the API's own answer to the client's requests are unknown.
+- The agent on Claude Fable 5.2, and more than one episode on the real model.
 - A successful episode of the agent, and a long one. The stand-in makes three small moves and
   gives up: the longest conversation tested in the simulator had 16 calls (6.8 MB in the last request,
   0.54 s for a call that waits for no model), and the offline
@@ -424,9 +426,8 @@ The agent's model is Claude Sonnet 5.6 (claude-sonnet-5-6) for now. My co-author
 /workspace/authors/rah on branch rah.
 
 The pod was replaced on 2026-12-22. An earlier session checked the setup on the new pod and gave
-the agent a client for the Claude API. That client has been tested without a key only, against a
-local stand-in for the API. The agent has never called the real model, and no experiment has been
-run. Start by reading POD_STATUS.md in this directory, then START_HERE.md and CLAUDE.md
+the agent a client for the Claude API. That client passes its offline tests, and one capped episode on the real model has run from
+rah's directory. No experiment has been run. Start by reading POD_STATUS.md in this directory, then START_HERE.md and CLAUDE.md
 here and /workspace/README.md. POD_STATUS.md is the newest: where the others disagree with it, it
 is right. The pod's checks for a new pod (rtar-simcheck, rtar-env-save) were done: do not repeat
 them.
@@ -440,8 +441,7 @@ Then do these in order:
    (L4_INSPECT_MAX_LLM_CALLS=10 in front of the command, EVAL_NUM=1, started through with-keys).
    Before you start, tell me the settings the run will use (POD_STATUS.md, "The model", has the
    table) and what it can cost, and wait for my go-ahead. If my key is not in .env, tell me
-   exactly what to put there and do not work around it. This is the first time this agent calls
-   the real model: if the API rejects a request, show me what it answered before you change
+   exactly what to put there and do not work around it. If the API rejects a request, show me what it answered before you change
    anything, and repeat the offline checks after any change to the agent.
 3. Tell me what the capped run cost and what it showed. Remind me of the two open decisions
    that change every wall-clock number (POD_STATUS.md, Known problems 1 and 3), and wait for my
@@ -474,9 +474,8 @@ The agent's model is Claude Sonnet 5.6 (claude-sonnet-5-6) for now. My co-author
 /workspace/authors/cho on branch cho.
 
 The pod was replaced on 2026-12-22. An earlier session checked the setup on the new pod and gave
-the agent a client for the Claude API. That client has been tested without a key only, against a
-local stand-in for the API. The agent has never called the real model, and no experiment has been
-run. Nothing has been run in my environment on this pod. Start by reading POD_STATUS.md in this
+the agent a client for the Claude API. That client passes its offline tests, and one capped episode on the real model has run from
+rah's directory. No experiment has been run. Nothing has been run in my environment on this pod. Start by reading POD_STATUS.md in this
 directory, then START_HERE.md and CLAUDE.md here and /workspace/README.md. POD_STATUS.md is the
 newest: where the others disagree with it, it is right. The pod's checks for a new pod
 (rtar-simcheck, rtar-env-save) were done: do not repeat them.
@@ -494,8 +493,7 @@ Then do these in order:
    (L4_INSPECT_MAX_LLM_CALLS=10 in front of the command, EVAL_NUM=1, started through with-keys).
    Before you start, tell me the settings the run will use (POD_STATUS.md, "The model", has the
    table) and what it can cost, and wait for my go-ahead. If my key is not in .env, tell me
-   exactly what to put there and do not work around it. This is the first time this agent calls
-   the real model: if the API rejects a request, show me what it answered before you change
+   exactly what to put there and do not work around it. If the API rejects a request, show me what it answered before you change
    anything, and repeat the offline checks after any change to the agent.
 4. Tell me what the capped run cost and what it showed. Remind me of the two open decisions
    that change every wall-clock number (POD_STATUS.md, Known problems 1 and 3), and wait for my
