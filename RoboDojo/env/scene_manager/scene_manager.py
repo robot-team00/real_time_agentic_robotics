@@ -227,6 +227,12 @@ class SceneManager:
             self._set_env_seed(env_id)
             self.reload_env_scene(env_id)
 
+        if any(self._garment_objects):
+            from importlib.metadata import version
+            if version("isaacsim").startswith("6."):
+                # Rebind solver views together after runtime surface schema creation.
+                # Force-loading only the parser leaves stale robot tensor handles.
+                self.sim.sim.reset()
         for obj in self.pending_initialization:
             obj.initialize()
         self.pending_initialization.clear()

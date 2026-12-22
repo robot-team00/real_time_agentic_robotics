@@ -8,7 +8,7 @@ from isaacsim.core.utils.string import find_unique_string_name
 import numpy as np
 from omegaconf import DictConfig
 import omni.usd
-from pxr import Gf, Sdf, Usd, UsdGeom, UsdPhysics, UsdShade
+from pxr import Gf, Sdf, Usd, UsdGeom, UsdPhysics, UsdShade, PhysxSchema
 from scipy.spatial import ConvexHull, QhullError
 import torch
 
@@ -55,6 +55,17 @@ class RigidObject(SingleRigidPrim, SingleGeometryPrim):
 
         """Initialize a rigid body object with geometry and physics properties."""
         self.stage = prim.GetStage()
+        # A RigidObject represents exactly one body. Some assets author an inner
+        # RigidBodyAPI; adding the wrapper body above it in 6.1 otherwise creates
+        # an empty falling parent and a second collision body with stale poses.
+        from importlib.metadata import version
+        if version("isaacsim").startswith("6."):
+            for child in Usd.PrimRange(prim):
+                if child != prim and child.HasAPI(UsdPhysics.RigidBodyAPI):
+                    child.RemoveAPI(UsdPhysics.RigidBodyAPI)
+                    if child.HasAPI(PhysxSchema.PhysxRigidBodyAPI):
+                        child.RemoveAPI(PhysxSchema.PhysxRigidBodyAPI)
+
         self._prim_path = prim_path
         prim_path_parts = prim_path.split("/")
         self.category_name = prim_path_parts[-2]
@@ -559,6 +570,12 @@ class RigidObject(SingleRigidPrim, SingleGeometryPrim):
 
     def _apply_default_velocities(self):
         """Re-apply default linear/angular velocity if configured."""
+        from importlib.metadata import version
+        if version("isaacsim").startswith("6.") and str(self._rigid_prim_view._device).startswith("cuda"):
+            linear = self._default_linear_velocity or [0.0, 0.0, 0.0]
+            angular = self._default_angular_velocity or [0.0, 0.0, 0.0]
+            self._rigid_prim_view.set_velocities(torch.tensor([linear + angular], dtype=torch.float32, device=self._rigid_prim_view._device))
+            return
         if self._default_linear_velocity is not None:
             self.set_linear_velocity(torch.tensor(self._default_linear_velocity))
         if self._default_angular_velocity is not None:

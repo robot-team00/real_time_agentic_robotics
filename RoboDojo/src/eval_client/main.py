@@ -399,6 +399,8 @@ def main():
                 env.seed_manager.eval_step()
 
         except UnStableError:
+            if os.environ.get("ROBODOJO_FAIL_FAST") == "1" and os.environ.get("ROBODOJO_ALLOW_UNSTABLE") != "1":
+                raise
             env.seed_manager.eval_step()
         except ResultStoreError:
             # Publication conflicts belong to the run storage, not to the policy.
@@ -412,6 +414,8 @@ def main():
                 flush=True,
             )
             traceback.print_exc()
+            if os.environ.get("ROBODOJO_FAIL_FAST") == "1":
+                raise
             if enable_monitor and get_monitor().is_fatal():
                 fatal_msg = get_monitor().get_fatal_message() or str(e)
                 if get_monitor().requires_shell_restart():

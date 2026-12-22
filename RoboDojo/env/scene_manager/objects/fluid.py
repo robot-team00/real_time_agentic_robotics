@@ -4,7 +4,7 @@ import carb
 from isaacsim.core.utils.prims import delete_prim, is_prim_path_valid
 from isaacsim.core.utils.stage import add_reference_to_stage, get_current_stage
 from isaacsim.core.utils.string import find_unique_string_name
-from isaacsim.replicator.behavior.utils.scene_utils import create_mdl_material
+from env.isaac61_compat import create_mdl_material
 import numpy as np
 from omegaconf import DictConfig, ListConfig
 import omni.kit.commands
@@ -214,7 +214,15 @@ class FluidObject:
         create_mdl_material(material_url, material_name, color_material_path)
 
         inst_particle_material_cfg = self.physics_cfg.get("particle_material", {})
+        # PhysX 6.1 removed aerodynamic drag/lift. Zero/None remains a no-op;
+        # reject nonzero values rather than silently changing the asset dynamics.
+        import inspect
+        for key in ("drag", "lift"):
+            if key not in inspect.signature(particleUtils.add_pbd_particle_material).parameters and inst_particle_material_cfg.get(key) not in (None, 0, 0.0):
+                raise NotImplementedError(f"6.1 fluid material does not support nonzero {key}")
+        aero_kwargs = {key: inst_particle_material_cfg.get(key) for key in ("drag", "lift") if key in inspect.signature(particleUtils.add_pbd_particle_material).parameters}
         particleUtils.add_pbd_particle_material(
+            **aero_kwargs,
             stage=self.stage,
             path=color_material_path,
             adhesion=inst_particle_material_cfg.get("adhesion"),
@@ -222,8 +230,6 @@ class FluidObject:
             cohesion=inst_particle_material_cfg.get("cohesion"),
             particle_adhesion_scale=inst_particle_material_cfg.get("particle_adhesion_scale"),
             particle_friction_scale=inst_particle_material_cfg.get("particle_friction_scale"),
-            drag=inst_particle_material_cfg.get("drag"),
-            lift=inst_particle_material_cfg.get("lift"),
             friction=inst_particle_material_cfg.get("friction"),
             damping=inst_particle_material_cfg.get("damping"),
             gravity_scale=inst_particle_material_cfg.get("gravity_scale", 1.0),

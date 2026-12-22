@@ -13,6 +13,15 @@ class TaskEnv(BaseEnv):
         # Optional contact/motion sensors; tasks opt in via enable_*_monitor().
         self.contact_monitor = None
         self.placement_monitor = None
+        from importlib.metadata import version
+        if version("isaacsim").startswith("6.") and "Garment" in config.task_env:
+            if config.sim.scene.num_envs != 1:
+                raise NotImplementedError(
+                    "Isaac Sim 6.1 garment reload currently requires one environment per process; "
+                    "parallelize independent processes instead of asynchronous partial scene resets."
+                )
+            config.sim.device = "cuda:0"
+            config.sim.use_fabric = True
         self.sim_config = config.sim
         self.scene_config = config.scene
         self.num_envs = self.sim_config.scene.num_envs

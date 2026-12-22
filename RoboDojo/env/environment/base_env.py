@@ -7,7 +7,7 @@ from isaaclab.scene import InteractiveSceneCfg
 from isaaclab_tasks.utils import parse_env_cfg  # this need dynamic import
 from isaacsim.core.utils.stage import get_current_stage
 from omegaconf import DictConfig, OmegaConf
-from omni.physx import acquire_physx_interface
+from omni.physx import get_physx_interface
 
 from env.environment.isaac.isaac_rl_env import IsaacRLEnv
 from env.seeding import seed_everywhere
@@ -192,8 +192,8 @@ class BaseEnv(gym.Env):
         Setup the physics for the simulation.
         This function will be called after simulation context is created
         """
-        # enable cpu garment and deformable
-        self.physics_interface = acquire_physx_interface()
+        # Force GPU dynamics; this is independent of the tensor frontend device.
+        self.physics_interface = get_physx_interface()
         self.physics_interface.overwrite_gpu_setting(1)
 
         # expose physics context

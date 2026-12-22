@@ -14,6 +14,11 @@ from pxr import Usd, UsdGeom, UsdShade, Vt
 import torch
 
 
+from importlib.metadata import version
+SIM61 = version("isaacsim").startswith("6.")
+if SIM61:
+    from env.scene_manager.objects.surface_cloth61 import SurfaceClothPrim61 as SingleClothPrim
+
 class GarmentObject(SingleClothPrim):
     """
     GarmentObject class that wraps the Isaac Sim SingleCloth prim functionality.
@@ -90,61 +95,67 @@ class GarmentObject(SingleClothPrim):
         else:
             self.mesh_prim_path = self.usd_prim_path
 
-        # Setup particle system
-        interaction_flag = self.instance_config.get("interaction_with_fluid", False)
-        if interaction_flag:
-            self.particle_system_path = f"/Particle_Attribute/{self.env_name}/particle_system"
-        else:
-            self.particle_system_path = f"/Particle_Attribute/{self.env_name}/garment_particle_system"
+        if not SIM61:
+            # Setup particle system
+            interaction_flag = self.instance_config.get("interaction_with_fluid", False)
+            if interaction_flag:
+                self.particle_system_path = f"/Particle_Attribute/{self.env_name}/particle_system"
+            else:
+                self.particle_system_path = f"/Particle_Attribute/{self.env_name}/garment_particle_system"
 
-        # Initialize or reuse particle system
-        if is_prim_path_valid(self.particle_system_path):
-            self.particle_system = SingleParticleSystem(prim_path=self.particle_system_path)
-        else:
-            self.particle_system = SingleParticleSystem(
-                prim_path=self.particle_system_path,
-                particle_system_enabled=self.inst_particle_system_cfg.get("particle_system_enabled", True),
-                enable_ccd=self.inst_particle_system_cfg.get("enable_ccd", True),
-                solver_position_iteration_count=self.inst_particle_system_cfg.get(
-                    "solver_position_iteration_count", 16
-                ),
-                max_depenetration_velocity=self.inst_particle_system_cfg.get("max_depenetration_velocity", None),
-                global_self_collision_enabled=self.inst_particle_system_cfg.get("global_self_collision_enabled", True),
-                non_particle_collision_enabled=self.inst_particle_system_cfg.get(
-                    "non_particle_collision_enabled", True
-                ),
-                contact_offset=self.inst_particle_system_cfg.get("contact_offset", 0.01),
-                rest_offset=self.inst_particle_system_cfg.get("rest_offset", 0.0075),
-                particle_contact_offset=self.inst_particle_system_cfg.get("particle_contact_offset", 0.01),
-                fluid_rest_offset=self.inst_particle_system_cfg.get("fluid_rest_offset", 0.0075),
-                solid_rest_offset=self.inst_particle_system_cfg.get("solid_rest_offset", 0.0075),
-                wind=self.inst_particle_system_cfg.get("wind", None),
-                max_neighborhood=self.inst_particle_system_cfg.get("max_neighborhood", None),
-                max_velocity=self.inst_particle_system_cfg.get("max_velocity", None),
+            # Initialize or reuse particle system
+            if is_prim_path_valid(self.particle_system_path):
+                self.particle_system = SingleParticleSystem(prim_path=self.particle_system_path)
+            else:
+                self.particle_system = SingleParticleSystem(
+                    prim_path=self.particle_system_path,
+                    particle_system_enabled=self.inst_particle_system_cfg.get("particle_system_enabled", True),
+                    enable_ccd=self.inst_particle_system_cfg.get("enable_ccd", True),
+                    solver_position_iteration_count=self.inst_particle_system_cfg.get(
+                        "solver_position_iteration_count", 16
+                    ),
+                    max_depenetration_velocity=self.inst_particle_system_cfg.get("max_depenetration_velocity", None),
+                    global_self_collision_enabled=self.inst_particle_system_cfg.get("global_self_collision_enabled", True),
+                    non_particle_collision_enabled=self.inst_particle_system_cfg.get(
+                        "non_particle_collision_enabled", True
+                    ),
+                    contact_offset=self.inst_particle_system_cfg.get("contact_offset", 0.01),
+                    rest_offset=self.inst_particle_system_cfg.get("rest_offset", 0.0075),
+                    particle_contact_offset=self.inst_particle_system_cfg.get("particle_contact_offset", 0.01),
+                    fluid_rest_offset=self.inst_particle_system_cfg.get("fluid_rest_offset", 0.0075),
+                    solid_rest_offset=self.inst_particle_system_cfg.get("solid_rest_offset", 0.0075),
+                    wind=self.inst_particle_system_cfg.get("wind", None),
+                    max_neighborhood=self.inst_particle_system_cfg.get("max_neighborhood", None),
+                    max_velocity=self.inst_particle_system_cfg.get("max_velocity", None),
+                )
+
+            # Setup particle material
+            self.particle_material_path = find_unique_string_name(
+                self.usd_prim_path + "/particle_material",
+                is_unique_fn=lambda x: not is_prim_path_valid(x),
             )
+            self.particle_material = ParticleMaterial(
+                prim_path=self.particle_material_path,
+                adhesion=self.inst_particle_material_cfg.get("adhesion", 0.1),
+                adhesion_offset_scale=self.inst_particle_material_cfg.get("adhesion_offset_scale", 0.0),
+                cohesion=self.inst_particle_material_cfg.get("cohesion", 0.0),
+                particle_adhesion_scale=self.inst_particle_material_cfg.get("particle_adhesion_scale", 0.5),
+                particle_friction_scale=self.inst_particle_material_cfg.get("particle_friction_scale", 0.5),
+                drag=self.inst_particle_material_cfg.get("drag", 0.0),
+                lift=self.inst_particle_material_cfg.get("lift", 0.0),
+                friction=self.inst_particle_material_cfg.get("friction", 10.0),
+                damping=self.inst_particle_material_cfg.get("damping", 0.0),
+                gravity_scale=self.inst_particle_material_cfg.get("gravity_scale", 1.0),
+                viscosity=self.inst_particle_material_cfg.get("viscosity", None),
+                vorticity_confinement=self.inst_particle_material_cfg.get("vorticity_confinement", None),
+                surface_tension=self.inst_particle_material_cfg.get("surface_tension", None),
+            )
+        else:
+            self.particle_system = None
+            self.particle_material = None
 
-        # Setup particle material
-        self.particle_material_path = find_unique_string_name(
-            self.usd_prim_path + "/particle_material",
-            is_unique_fn=lambda x: not is_prim_path_valid(x),
-        )
-        self.particle_material = ParticleMaterial(
-            prim_path=self.particle_material_path,
-            adhesion=self.inst_particle_material_cfg.get("adhesion", 0.1),
-            adhesion_offset_scale=self.inst_particle_material_cfg.get("adhesion_offset_scale", 0.0),
-            cohesion=self.inst_particle_material_cfg.get("cohesion", 0.0),
-            particle_adhesion_scale=self.inst_particle_material_cfg.get("particle_adhesion_scale", 0.5),
-            particle_friction_scale=self.inst_particle_material_cfg.get("particle_friction_scale", 0.5),
-            drag=self.inst_particle_material_cfg.get("drag", 0.0),
-            lift=self.inst_particle_material_cfg.get("lift", 0.0),
-            friction=self.inst_particle_material_cfg.get("friction", 10.0),
-            damping=self.inst_particle_material_cfg.get("damping", 0.0),
-            gravity_scale=self.inst_particle_material_cfg.get("gravity_scale", 1.0),
-            viscosity=self.inst_particle_material_cfg.get("viscosity", None),
-            vorticity_confinement=self.inst_particle_material_cfg.get("vorticity_confinement", None),
-            surface_tension=self.inst_particle_material_cfg.get("surface_tension", None),
-        )
         super().__init__(
+            **({"surface_cfg61": self.physics_cfg.get("surface_deformable61", {})} if SIM61 else {}),
             name=self.usd_prim_path,
             scale=self.init_scale,
             prim_path=self.mesh_prim_path,
@@ -227,6 +238,10 @@ class GarmentObject(SingleClothPrim):
         Initialize the object by capturing initial particle information
         and setting up initial state.
         """
+        if SIM61:
+            self._native_ready61 = True
+            self.__dict__.pop("_native_view61", None)
+            self.__dict__.pop("_native_sim61", None)
         self._get_initial_info()
 
     def reset(self):
@@ -236,6 +251,9 @@ class GarmentObject(SingleClothPrim):
         Args:
             soft: If True, use alternate reset ranges; otherwise use initial ranges
         """
+        if SIM61:
+            self.reset_surface61()
+            return
         # Reset particle positions first
         if self._device == "cpu":
             self._prim.GetAttribute("points").Set(Vt.Vec3fArray.FromNumpy(self.initial_points_positions))
@@ -258,6 +276,9 @@ class GarmentObject(SingleClothPrim):
                     print(f"Error setting world positions in reset for {self._prim_path}: {e}")
 
     def apply_saved_pose(self):
+        if SIM61:
+            self.reset_surface61()
+            return
         self.reset()
         position = self.init_pos
         orientation = self.init_ori
@@ -270,6 +291,13 @@ class GarmentObject(SingleClothPrim):
 
     def sample_mesh_vertices(self):
         """Return mesh points in world and local space."""
+        if SIM61:
+            if getattr(self, "_native_ready61", False):
+                points,local = self.rendered_vertices61()
+                pos_world,ori_world = self.get_world_pose()
+                return points, local, pos_world, ori_world
+            points = self.native_nodes61()
+            return points, points, None, None
         if self._device == "cpu":
             pos_world, ori_world = self.get_world_pose()
             scale_world = self.get_world_scale()
@@ -348,6 +376,9 @@ class GarmentObject(SingleClothPrim):
         return None
 
     def _get_initial_info(self):
+        if SIM61:
+            self.initial_points_positions = self._get_points_pose().numpy().copy()
+            return
         """Capture initial particle positions for reset functionality."""
         if self._device == "cpu":
             self.initial_points_positions = self._get_points_pose().detach().cpu().numpy()

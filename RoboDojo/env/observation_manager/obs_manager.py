@@ -220,4 +220,7 @@ class ObsManager:
                 print(stack_trace)
                 print("[get_obs] Robot observation capture failed.")
                 raise e
+        if __import__("os").environ.get("ROBODOJO_FAIL_FAST") == "1":
+            from env.audit61 import audit_observation
+            audit_observation(self.env, obs)
         return obs
