@@ -6,6 +6,10 @@ for the author named in `$RTAR_AUTHOR`, in the checkout `$RTAR_AUTHOR_DIR`, on t
 same name. `README.md` is the human version of this guide. The pod itself is described in
 `/workspace/CLAUDE.md` (loaded automatically there) and `/workspace/setup/README.md`.
 
+`START_HERE.md` is the hand-off from the session that set the pod up (2026-12-22): what was checked,
+what was not, and the first steps of the experiment. Read it at the start of a session until your
+author has a baseline run of the stock agent.
+
 ## What this repository is
 
 - `RoboDojo/`: a vendored copy of the RoboDojo benchmark, carrying an unofficial port to Isaac Sim 6.1
@@ -13,11 +17,18 @@ same name. `README.md` is the human version of this guide. The pod itself is des
 - `RoboDojo/XPolicyLab/`: a vendored copy of XPolicyLab, the policy-server side.
 - The project studies making LLM-driven ("agentic") robot control fast enough for real time. The
   stock agent is `RoboDojo/XPolicyLab/policy/GPT_6_Astra_Direct_EEF/`. Its LLM call path is:
-  - `inspect/policy.py`: the agent loop, one episode at a time
-  - `inspect/planner_http_worker.py`: the HTTP worker that makes the provider API call
-  - `inspect/deploy.py`, `deploy.py`: how the harness plugs into the eval client
+  - `inspect/deploy.py` (`eval_one_episode`): the episode loop. Observe, ask the model, play out the
+    planned joint path in the simulator, repeat. It also writes the transcript.
+  - `inspect/policy.py`: the conversation with the model (`JointAgentPolicy.act`) and the client that
+    makes the call (`AzureAgentClient`, OpenAI Responses API). The call happens inside the
+    simulator's process; with `L4_INSPECT_HARD_TIMEOUT_S` above zero each call runs in a new worker
+    process instead (`inspect/planner_http_worker.py`).
+  - `policy.py`, `deploy.py`: the end-effector layer. The model calls the tool `move_eef`, and
+    RoboDojo's Cartesian planner turns its targets into a joint path.
   - environment variables `L4_INSPECT_*` (model, base URL, key variable, timeouts, call budget)
   The LLM runs in the eval client (the simulator-side process), not in the policy server.
+  The simulator is not stepped while the agent waits for the model: simulated time stands still
+  during a model call, so model latency costs wall-clock time only.
 - `UPSTREAM.lock` records the exact upstream commits. Branch `upstream` holds them unmodified.
 
 ## Rules for this repository
@@ -58,15 +69,35 @@ bash scripts/robodojo.sh doctor --policy-dir XPolicyLab/policy/demo_policy --pol
 
 # simulated episodes: need a pod that passes `rtar-simcheck`
 bash scripts/robodojo.sh eval --policy-dir XPolicyLab/policy/demo_policy --task stack_bowls --ckpt demo --policy-env policy --eval-num 1 --action-type joint
-(cd XPolicyLab && with-keys bash policy/GPT_6_Astra_Direct_EEF/eval.sh RoboDojo general_pickup no-checkpoint arx_x5 joint 0 0 0 "$ROBODOJO_ROOT/XPolicyLab" RoboDojo)
+(cd XPolicyLab && EVAL_NUM=1 with-keys bash policy/GPT_6_Astra_Direct_EEF/eval.sh RoboDojo general_pickup no-checkpoint arx_x5 joint 0 0 0 "$ROBODOJO_ROOT/XPolicyLab" RoboDojo)
 ```
 
-- API keys are not in your environment. `with-keys <command>` loads them from the author's `.env`
-  for that one command. The agent reads `ARK_API_KEY` unless `L4_INSPECT_API_KEY_ENV` names another.
+- API keys are not in your environment. `with-keys <command>` exports every assignment in the
+  author's `.env` for that one command: keys and `L4_INSPECT_*` settings alike.
+- The stock agent cannot reach a model with its own defaults: its endpoint is an address inside its
+  authors' company network. `.env` has to set `L4_INSPECT_BASE_URL` (an endpoint that speaks the
+  OpenAI Responses API), `L4_INSPECT_API_KEY_ENV` (the name of the variable holding the key; default
+  `ARK_API_KEY`) and, if it is not `gpt-6-astra`, `L4_INSPECT_MODEL`. If they are missing, ask your
+  user for them. Never print the key.
+- **`EVAL_NUM=1` limits a run to one episode.** Without it a policy's `eval.sh` runs the task's own
+  count, 50 for most tasks, and one agent episode may make up to 100 model calls
+  (`L4_INSPECT_MAX_LLM_CALLS`), each with camera images. Tell your user what a run can cost before
+  you start one that calls a model.
+- The agent's transcripts are the latency data: `$L4_INSPECT_TRACE_DIR`, which the author environment
+  sets to `<author>/agent_traces`, then `<run>/layout-<n>/l4_inspect_transcript.json`. Each model call
+  is recorded with `latency_s` (measured around the call, retries included) and `usage`. The
+  harness's own default is under `/tmp`: do not unset the variable. Saving every camera frame as a
+  JPEG is switched off (`XPL_LIVE_FRAMES=0`), because on the network volume it slows every
+  simulation step by about 70 %.
+- One simulation at a time on the shared pod. The eval client stops with exit code 75 while the
+  other author is simulating (`RoboDojo/src/eval_client/shared_pod_guard.py`, ours). See
+  `/workspace/CLAUDE.md` for the rule and `rtar-sim-status` for who is running.
 - The stock EEF agent has no offline mode, whatever its README says. With `EVAL_ENV_TYPE=debug`
   it stops at `Inspect EEF requires RoboDojo robot_manager and its Cartesian planner` (raised in
   `policy/GPT_6_Astra_Direct_EEF/deploy.py`). Reaching that line still shows that the policy server,
-  the client, the pinned packages and the assets are wired up.
+  the client, the pinned packages and the assets are wired up. In the simulator it can be run
+  without calling a model: `L4_INSPECT_MAX_LLM_CALLS=0` with any placeholder in the key variable
+  makes it give up at the first turn. That is as far as it has been run on the pod.
 - The demo policy needs `--action-type joint`. With the command's default (`ee`) its client-side
   action check rejects the first action, because the eval client is never told the action type.
 - **Exit code 0 does not mean the episode ran.** An exception inside policy or agent code is caught
@@ -104,7 +135,9 @@ maintainers have not reviewed. `pod/setup/README.md`, section "Isaac Sim version
   minimal example): the default one, `isaaclab.python.kit`, cannot be loaded by Isaac Sim 6.1 and
   the process exits with code 55. Only headless runs were validated.
 - `git diff upstream -- RoboDojo` shows the port together with the project's own changes. The port
-  alone is commit "RoboDojo: Isaac Sim 6.1 port (unofficial, from upstream pull request 74)".
+  alone is commit "RoboDojo: Isaac Sim 6.1 port (unofficial, from upstream pull request 74)". The
+  setup's own additions are two files in `RoboDojo/src/eval_client/`, `isaacsim6_launch.py` and
+  `shared_pod_guard.py`, and the two calls to them in `main.py`.
   Tag `setup-isaacsim-5.1` is the last state of `main` before the switch.
 
 ## Updating upstream

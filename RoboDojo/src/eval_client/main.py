@@ -66,6 +66,11 @@ parser.add_argument("--seed", type=int, required=True, help="policy seed for eva
 AppLauncher.add_app_launcher_args(parser)
 args_cli = parser.parse_args()
 
+# Shared pod: one author's simulation at a time, unless RTAR_SIM_IF_BUSY says otherwise.
+from src.eval_client.shared_pod_guard import admit_simulation
+
+admit_simulation(task=args_cli.task_name)
+
 # Safe to import before AppLauncher: env is a namespace package (no __init__)
 # and GLOBAL_CONFIGS only imports os, so this pulls in no app-dependent code.
 from env.global_configs import BENCHMARK, ROOT_DIR

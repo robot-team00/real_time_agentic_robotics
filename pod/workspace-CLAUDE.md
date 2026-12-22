@@ -21,8 +21,13 @@ Rules that keep two people from breaking each other's work:
   large Python environments, node_modules trees or datasets of small files there without saying so.
 - API keys live in `$RTAR_AUTHOR_DIR/.env` and are not in your environment. Run a command that
   needs them as `with-keys <command>`. Never print, commit or copy the keys.
-- One GPU and one pool of RAM are shared. Check `nvidia-smi` before starting a simulation, and do
-  not kill processes you did not start.
+- One GPU, one pool of RAM and about ten CPU cores are shared, and a second simulation slows the first
+  one down. Run `rtar-sim-status` before you start a simulation: it shows who is simulating.
+  RoboDojo's evaluation client makes the same check by itself and stops with exit code 75 while the
+  other author's simulation is running. `RTAR_SIM_IF_BUSY=wait` in front of the command waits for
+  the pod instead. Use `RTAR_SIM_IF_BUSY=share` only when your user tells you that both authors
+  agreed, and never stop a process you did not start.
+- When you report a latency or any other wall-clock time, say whether another simulation was running.
 - The simulator is Isaac Sim 6.1 through an unofficial RoboDojo port, not the Isaac Sim 5.1 that
   RoboDojo officially supports (`/workspace/setup/README.md`, section "Isaac Sim version"). Never
   install another version of Isaac Sim, IsaacLab, PyTorch, numpy or warp to "fix" an error. When you

@@ -14,6 +14,7 @@ Only `/workspace` (the network volume) survives a pod restart. Everything here i
 | `claude-rah` / `claude-cho` | Start Claude Code as that author: own login, own directory, own branch. Extra arguments go to Claude (`claude-rah --continue`). Put `--tmux` first to keep it alive when your connection drops. |
 | `shell-rah` / `shell-cho` | A terminal as that author, with their Python environment and API keys loaded. |
 | `with-keys <command>` | Inside a Claude session: run one command with your API keys (Claude itself does not hold them). |
+| `rtar-sim-status` | Show who is running a simulation right now. RoboDojo makes the same check before it starts Isaac Sim (see "Sharing the GPU"). |
 | `rtar-simcheck` | Check that this pod can run the simulator. Run it once on every new pod. |
 | `rtar-runpod-hosts` | Show which NVIDIA driver branch RunPod's hosts are on, per GPU type (public catalogue, needs no account or key). `--all` for every data centre. |
 | `rtar-env-save` | Save the shared simulation environment after you changed it on purpose. |
@@ -29,7 +30,8 @@ If a command is "not found" (first terminal after a restart), use the full path 
 2. Tell git who you are (both authors share the `root` account, so nothing is guessed):
    `git -C /workspace/authors/<you> config user.name "Your Name"` and the same for `user.email`.
    The repository is public; use your GitHub no-reply address if you do not want your e-mail in commits.
-3. Put your API keys in `/workspace/authors/<you>/.env` (git-ignored).
+3. Put your model endpoint and API key in `/workspace/authors/<you>/.env` (git-ignored; the file
+   explains what the stock agent needs).
 4. GitHub access: each author has an SSH key, `/workspace/setup/ssh/<you>_ed25519.pub`. It must be
    added once on GitHub as a deploy key with write access (repository → Settings → Deploy keys).
 
@@ -50,7 +52,8 @@ If a command is "not found" (first terminal after a restart), use the full path 
 │       ├── RoboDojo/          YOUR copy of RoboDojo + XPolicyLab: edit freely, commit to your branch
 │       ├── envs/RoboDojo      your simulator Python environment (an overlay on the shared one)
 │       ├── envs/policy        your policy-server Python environment
-│       └── .env               your API keys
+│       ├── agent_traces/      the LLM agent's transcripts: every model call with its latency
+│       └── .env               your API keys and agent settings
 ├── claude/                    Claude Code: share/ = program, config/ = rah, config-cho/ = cho
 └── .cache/                    pip, uv and Hugging Face caches
 
@@ -117,16 +120,34 @@ Two things that are easy to get wrong:
 
 The LLM agent harness is in `RoboDojo/XPolicyLab/policy/GPT_6_Astra_Direct_EEF/`. Its policy
 environment is given as a directory, `"$ROBODOJO_ROOT/XPolicyLab"`, and it is run through
-`with-keys` so it can read your API key:
+`with-keys` so it can read your settings and API key:
 
 ```bash
 cd "$ROBODOJO_ROOT/XPolicyLab"
-with-keys bash policy/GPT_6_Astra_Direct_EEF/eval.sh \
+EVAL_NUM=1 with-keys bash policy/GPT_6_Astra_Direct_EEF/eval.sh \
     RoboDojo general_pickup no-checkpoint arx_x5 joint 0 0 0 "$ROBODOJO_ROOT/XPolicyLab" RoboDojo
 ```
 
-This agent has no offline mode: it always needs the simulator. It has not been run on this pod yet,
-because that needs an API key.
+- **`EVAL_NUM=1` limits the run to one episode.** Without it the task's own number of episodes is run:
+  50 for `general_pickup`. One episode may make up to 100 model calls (`L4_INSPECT_MAX_LLM_CALLS`),
+  each with camera images, so know what a run can cost before you start it.
+- **The agent cannot reach a model with its own defaults.** Its built-in endpoint is an address
+  inside its authors' company network. Your `.env` has to name an endpoint that speaks the OpenAI
+  Responses API (`L4_INSPECT_BASE_URL`), the variable that holds the key (`L4_INSPECT_API_KEY_ENV`)
+  and, if it is not `gpt-6-astra`, the model (`L4_INSPECT_MODEL`). Every assignment in `.env` reaches
+  the command, not only keys.
+- **Transcripts.** Each episode writes `l4_inspect_transcript.json`: every model call with its
+  latency and token counts, and what the robot did in between. In an author environment they go to
+  `/workspace/authors/<you>/agent_traces/<run>/layout-<n>/` (`L4_INSPECT_TRACE_DIR`). The harness's
+  own default is a directory under `/tmp`, which both authors would share and a restart wipes.
+- The harness can also save every camera frame as a JPEG next to the transcript, three files per
+  simulation step. That is switched off here (`XPL_LIVE_FRAMES=0`): on the network volume it costs
+  about 90 ms per step against about 125 ms for the step itself, and the episode's videos hold the
+  same frames. Set `XPL_LIVE_FRAMES=1` together with a trace directory on the local disk if you
+  want them.
+- This agent has no offline mode: it always needs the simulator. On this pod it has been run up to
+  the model call, with a call budget of zero (`L4_INSPECT_MAX_LLM_CALLS=0` and a placeholder key).
+  It has not talked to a real model here, because that needs an API key.
 
 Results are written to `RoboDojo/eval_result/` in your own directory.
 
@@ -134,6 +155,29 @@ The robot configuration files that upstream's install guide generates with
 `utils/update_embodiment_config_path.py` (`Assets/Robots/*/curobo.yml`) already exist in the shared
 assets, written with the shared path. Skip that step: running the script in your checkout would
 rewrite the shared files with your own path.
+
+## Sharing the GPU: one simulation at a time
+
+A second simulation slows the first one down, which spoils its timing measurements, and on a small
+GPU it can exhaust the memory of both. So the pod checks for you:
+
+- `rtar-sim-status` lists the simulations that are running, whose they are, since when, and how much
+  GPU memory and RAM they use. `rtar-sim-status --check` exits with code 75 if another author's
+  simulation is running.
+- RoboDojo's evaluation client makes the same check before it starts Isaac Sim. While the other
+  author is simulating it prints who is running what and stops with exit code 75. Nothing has been
+  started at that point, so nothing has to be cleaned up.
+- `RTAR_SIM_IF_BUSY=wait <command>` waits and starts as soon as the pod is free: the choice for
+  long runs. `RTAR_SIM_IF_BUSY=share <command>` starts anyway: only when you both agreed, because
+  timing measured while two simulations run is valid for neither.
+- Your own second simulation is not stopped; the check prints a note that one is running.
+
+What counts as a simulation: any process that has Isaac Sim loaded, whether RoboDojo, `rtar-simcheck`
+or a script of your own started it, and whoever started it. The owner is read from the process's
+`RTAR_AUTHOR` variable, which `claude-<you>` and `shell-<you>` set. Only RoboDojo's own commands stop
+by themselves; a script of your own that creates an `AppLauncher` should run `rtar-sim-status --check`
+first. Policy servers that load a model onto the GPU are not counted. The code is
+`/workspace/setup/simguard.py`; RoboDojo calls it from `RoboDojo/src/eval_client/shared_pod_guard.py`.
 
 ## Isaac Sim version: 6.1, through an unofficial port
 
@@ -180,6 +224,7 @@ trained policy quality, real-robot deployment, or official leaderboard approval"
 | RoboDojo's `doctor`, from an author directory | 19 pass, 0 fail |
 | `stack_bowls` with the do-nothing demo policy, through `scripts/robodojo.sh eval` from an author directory | all 800 steps, result file, three 640x480 videos of 801 frames each, no simulator errors, 161 s. Log: `/workspace/setup/logs/verify-isaacsim61-rah-stack_bowls-joint.log` |
 | RoboDojo's motion planner (cuRobo) for one ARX X5 arm, outside the simulator. The LLM agent calls it for every move. | plans a Cartesian move in about 40 ms |
+| The stock LLM agent in the simulator on `general_pickup`, with a call budget of zero and a placeholder key, so that no model is called | 12 episodes in a row: the scene loads, the agent reads its first observation and stops at the call budget as intended; transcript, result file and videos are written each time, about 55 s per episode. Stopped by hand after 12 of the task's 50 episodes. Log: `/workspace/setup/logs/verify-isaacsim61-rah-agent-offline.log` |
 | Restoring the saved environment as after a restart, then `rtar-simcheck` | restored in 104 s; both tests pass, and with the saved shader cache the renderer starts in about 10 s |
 
 The very first episode on this pod was run earlier the same day with the pull request's own test
@@ -187,9 +232,10 @@ runner, in a separate trial environment: the same task took 328 s on a cold star
 the first step, while shaders were compiled). Its result, videos and logs are kept in
 `/workspace/shared/isaacsim61-trial/results/`.
 
-**Not run here:** any task other than `stack_bowls`, so none of the cloth and liquid tasks;
-end-effector control inside the simulator; more than one environment in a process; two simulations
-at the same time; the LLM agent.
+**Not run here:** the LLM agent with a real model, so neither a model's reply being read nor a
+planned move being played out in the simulator; any task other than `stack_bowls` and
+`general_pickup`, so none of the cloth and liquid tasks; end-effector control inside the simulator;
+more than one environment in a process; two simulations at the same time.
 
 **Our own additions to the port.** `RoboDojo/src/eval_client/isaacsim6_launch.py` makes the evaluation
 client start Isaac Sim 6 with the application profile the port was validated with
@@ -227,6 +273,25 @@ The git tag `setup-isaacsim-5.1` is the last state of `main` before the switch; 
 1. `bash /workspace/setup/bootstrap.sh`, then open a new terminal.
 2. On a **new** pod also run `rtar-simcheck`: a different machine can have a different NVIDIA driver.
 3. Start your Claude again. `claude-<you> --continue` resumes your last conversation.
+
+**Choosing another pod.** Everything is on the network volume, so a pod can be replaced by a cheaper
+or a faster one at any time. It needs:
+
+- RunPod Secure Cloud, in the data centre where the network volume is (a volume cannot be mounted
+  anywhere else), with the same template as the pod it replaces. `rtar-runpod-hosts` lists the GPU
+  types that have a free machine there, with price, RAM and driver branch.
+- A GPU with ray-tracing hardware and 16 GB of memory or more. One simulation of `general_pickup`
+  (one environment, three cameras, 12 episodes) used 8 GB of GPU memory and 16 GB of RAM at its
+  peak (2026-12-22, RTX PRO 4500 Blackwell).
+- **A container disk of 50 GB.** The shared environment is restored onto it and takes 29 GB.
+  With RunPod's default size the restore fails.
+- 32 GB of RAM or more: Isaac Sim's stated minimum, and both authors' sessions run next to it.
+
+What changes on a different GPU model: the Isaac Sim environment has been run on NVIDIA driver
+branch 595 only, so `rtar-simcheck` is the first thing to run. Isaac Sim compiles its shaders again,
+so the first start of each scene takes minutes longer; `rtar-env-save` after the first successful
+episode keeps them for the next restart. Simulation steps take longer on a slower GPU: do not compare
+wall-clock times across pods.
 
 What a restart loses: running processes and tmux sessions, system packages (bootstrap reinstalls the
 ones in `apt-packages.txt`), and anything you wrote outside `/workspace`.

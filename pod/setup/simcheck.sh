@@ -54,6 +54,13 @@ else
   echo "  ok driver $drv is in the range Isaac Sim 5.1 was released for (tested by NVIDIA on 580.65.06)"
 fi
 (( mem_gb >= 31 )) || echo "  !! ${mem_gb} GB RAM is below Isaac Sim's stated minimum of 32 GB (64 GB recommended)"
+# A simulation that is already running takes GPU memory and CPU time: a failure or a slow start
+# below may then come from it and not from the pod.
+busy=$(python3 "$RTAR_SETUP/simguard.py" 2>/dev/null | grep -a '   pid ' || true)
+if [[ -n $busy ]]; then
+  echo "  !! a simulation is already running here; a failure or a slow start below may be caused by it:"
+  echo "$busy" | sed 's/^/   /'
+fi
 
 export OMNI_KIT_ACCEPT_EULA=YES PYTHONNOUSERSITE=1 PIP_USER=0 TERM=${TERM:-xterm} RTAR_ISAACLAB=$RTAR_THIRD_PARTY/IsaacLab
 unset PYTHONPATH PYTHONHOME VIRTUAL_ENV

@@ -22,6 +22,8 @@ __pycache__/
 # --- run outputs you probably do not want in git (keep them on /workspace; commit summaries) --
 /runs/
 /outputs/
+# transcripts of the LLM agent, one directory per run (L4_INSPECT_TRACE_DIR in the author environment)
+/agent_traces/
 *.log
 # audit files the Isaac Sim 6.1 port writes into the working directory when ROBODOJO_FAIL_FAST=1
 validation61/

@@ -6,12 +6,16 @@ Isaac Sim 6.1 through an unofficial port, not on the Isaac Sim 5.1 it officially
 [Simulator version](#simulator-version) before reporting any number.
 
 Two authors work in this repository, each on their own branch and in their own directory on a
-shared GPU pod. This file is the starting point for both authors. `CLAUDE.md` is the same
+shared GPU pod. This file describes the repository for both authors. `CLAUDE.md` is the same
 information written for the Claude Code sessions that work alongside them.
+
+**New here, or starting the experiments? Read [`START_HERE.md`](START_HERE.md) first:** where the
+setup stands, what to do first, and a prompt for your Claude Code session.
 
 ## What is in the repository
 
 ```
+START_HERE.md                 hand-off from the pod setup: status, first steps, prompts for Claude Code
 RoboDojo/                     our copy of the RoboDojo benchmark (upstream commit in UPSTREAM.lock)
 RoboDojo/XPolicyLab/          our copy of XPolicyLab: policy servers and the LLM agent harnesses
   policy/GPT_6_Astra_Direct_EEF/   the stock LLM agent: the model picks end-effector targets through
@@ -48,8 +52,8 @@ Everything about the machine is in [`pod/setup/README.md`](pod/setup/README.md) 
 2. Start your own Claude Code: `claude-rah` or `claude-cho`. Each has its own login,
    history and settings, and starts in your directory, `/workspace/authors/<you>`, on your branch.
    For a plain terminal with the same environment, use `shell-rah` or `shell-cho`.
-3. Once only: set your git name and e-mail in your directory, and put your API keys in
-   `/workspace/authors/<you>/.env`. That file is ignored by git.
+3. Once only: set your git name and e-mail in your directory, and put your model endpoint and API
+   key in `/workspace/authors/<you>/.env`. That file is ignored by git and says what to fill in.
 
 ## Everyday work
 
@@ -63,11 +67,21 @@ bash scripts/robodojo.sh doctor --policy-dir XPolicyLab/policy/demo_policy --pol
 bash scripts/robodojo.sh eval --policy-dir XPolicyLab/policy/demo_policy \
     --task stack_bowls --ckpt demo --policy-env policy --eval-num 1 --action-type joint
 
-# the LLM agent on one task (needs your API key, hence with-keys)
+# the LLM agent, one episode of one task (needs your endpoint and API key, hence with-keys)
 cd "$ROBODOJO_ROOT/XPolicyLab"
-with-keys bash policy/GPT_6_Astra_Direct_EEF/eval.sh \
+EVAL_NUM=1 with-keys bash policy/GPT_6_Astra_Direct_EEF/eval.sh \
     RoboDojo general_pickup no-checkpoint arx_x5 joint 0 0 0 "$ROBODOJO_ROOT/XPolicyLab" RoboDojo
+
+# who is running a simulation on the pod right now?
+rtar-sim-status
 ```
+
+Without `EVAL_NUM=1` the agent runs the task's own number of episodes, 50 for most tasks, and one
+episode may make up to 100 model calls. Its transcripts, with the latency of every model call, are
+written to `/workspace/authors/<you>/agent_traces/`.
+
+Only one author simulates at a time: RoboDojo stops with exit code 75 while the other author's
+simulation is running. `RTAR_SIM_IF_BUSY=wait` in front of a command waits for the pod instead.
 
 `RoboDojo` and `policy` are the names of your two personal Python environments: the simulator side
 and the policy-server side. `pip install` in your shell goes into your own simulator environment and

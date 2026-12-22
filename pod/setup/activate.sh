@@ -29,6 +29,18 @@ export RTAR_AUTHOR RTAR_AUTHOR_DIR
 export ROBODOJO_ROOT=$RTAR_AUTHOR_DIR/RoboDojo
 export CLAUDE_CONFIG_DIR=$RTAR_CLAUDE_CONFIG_DIR
 
+# --- records of the LLM agent ------------------------------------------------------------------
+# XPolicyLab's agent harnesses write one transcript per episode: every model call with its latency
+# and token counts, and what the robot did in between. Their own default is a directory under /tmp:
+# both authors would write into the same one, and a pod restart wipes it. Keep it per author, on the
+# volume. One run can still choose its own place:  L4_INSPECT_TRACE_DIR=<dir> bash .../eval.sh ...
+export L4_INSPECT_TRACE_DIR=$RTAR_AUTHOR_DIR/agent_traces
+# The harnesses can also save every camera frame as a JPEG next to the transcript, for a live
+# viewer: three files per simulation step. On the network volume that costs about 90 ms per step
+# (measured 2026-12-22: 25 ms per file), against about 125 ms for the step itself, and the same
+# frames are already in the episode's videos. Off unless you set XPL_LIVE_FRAMES=1 yourself.
+export XPL_LIVE_FRAMES=${XPL_LIVE_FRAMES:-0}
+
 # --- Isaac Sim / Omniverse -------------------------------------------------------------------
 export OMNI_KIT_ACCEPT_EULA=YES                                   # NVIDIA Omniverse license (required to start Kit)
 # Exactly one Vulkan driver, the NVIDIA one (its manifest is mounted from the host; the path varies by host).

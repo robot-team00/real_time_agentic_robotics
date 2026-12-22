@@ -141,15 +141,21 @@ fi
 # -- personal API keys
 if [[ ! -f $dir/.env ]]; then
   cat > "$dir/.env" <<'ENVEOF'
-# Personal API keys — git-ignored, never commit. Loaded by `with-keys <command>` and `shell-<you>`.
-# They are deliberately NOT loaded into Claude Code's own environment (see /workspace/README.md).
+# Personal API keys and agent settings: git-ignored, never commit. Loaded by `with-keys <command>`
+# and by `shell-<you>`. They are deliberately NOT loaded into Claude Code's own environment
+# (see /workspace/README.md).
 #
-# The stock GPT agent harness (RoboDojo/XPolicyLab/policy/GPT_6_Astra_Direct_EEF) reads ARK_API_KEY
-# by default. To use another OpenAI-compatible endpoint set, for example:
-#   L4_INSPECT_BASE_URL=https://api.openai.com/v1
-#   L4_INSPECT_API_KEY_ENV=OPENAI_API_KEY
-#ARK_API_KEY=
+# The stock LLM agent (RoboDojo/XPolicyLab/policy/GPT_6_Astra_Direct_EEF) cannot reach a model with
+# its own defaults: they point at an address inside its authors' company network. It needs an
+# endpoint that speaks the OpenAI Responses API, the name of the variable that holds the key, and
+# the key. Remove the leading # and fill in (the values shown are examples):
+#L4_INSPECT_BASE_URL=https://api.openai.com/v1
+#L4_INSPECT_API_KEY_ENV=OPENAI_API_KEY
 #OPENAI_API_KEY=
+# The model, if it is not the agent's default (gpt-6-astra):
+#L4_INSPECT_MODEL=
+#
+# Keys for your own code:
 #ANTHROPIC_API_KEY=
 ENVEOF
 fi

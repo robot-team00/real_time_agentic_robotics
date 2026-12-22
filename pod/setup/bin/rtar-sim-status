@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# Who is running a simulation on this pod right now?    rtar-sim-status [--check]
+# --check: exit with code 75 if another author's simulation is running (0 otherwise).
+exec /usr/bin/env python3 /workspace/setup/simguard.py "$@"
