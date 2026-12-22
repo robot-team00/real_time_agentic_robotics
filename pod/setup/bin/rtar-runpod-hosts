@@ -1,0 +1,100 @@
+#!/usr/bin/env python3
+"""Which NVIDIA driver do RunPod hosts run right now?
+
+Reads RunPod's public catalogue. It needs no account and sends no API key.
+
+RunPod labels every host with the CUDA version its driver supports:
+    13.0 = driver 580  (the branch NVIDIA tested Isaac Sim 5.1 on)
+    13.2 = driver 595  (Isaac Sim 5.1's renderer crashes at start-up)
+For each GPU type that has a free machine, this prints which host CUDA versions are on offer.
+
+    rtar-runpod-hosts               this pod's data centre, Secure Cloud (network volumes only work there)
+    rtar-runpod-hosts --all         every data centre
+    rtar-runpod-hosts --dc EU-NL-1  one data centre
+    rtar-runpod-hosts --community   Community Cloud (no network volumes)
+"""
+import argparse
+import json
+import os
+import sys
+import time
+import urllib.request
+
+URL = "https://api.runpod.io/graphql"
+VERSIONS = ["12.4", "12.5", "12.6", "12.7", "12.8", "12.9", "13.0", "13.1", "13.2"]
+DRIVER = {"12.4": "550", "12.5": "555", "12.6": "560", "12.7": "565", "12.8": "570", "12.9": "575",
+          "13.0": "580", "13.1": "590", "13.2": "595"}
+NO_RAY_TRACING = ("A100", "H100", "H200", "B200", "B300", "MI300", "MI350", "V100", "unknown")
+FIELDS = "stockStatus uninterruptablePrice minMemory minVcpu"
+
+
+def query(text):
+    req = urllib.request.Request(URL, data=json.dumps({"query": text}).encode(),
+                                 headers={"content-type": "application/json", "user-agent": "catalogue-check/1.0"})
+    with urllib.request.urlopen(req, timeout=60) as r:
+        reply = json.load(r)
+    if reply.get("errors"):
+        sys.exit("RunPod's catalogue answered with an error: " + json.dumps(reply["errors"])[:400])
+    return reply["data"]
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--dc", default=os.environ.get("RUNPOD_DC_ID"), help="data centre id (default: this pod's)")
+    ap.add_argument("--all", action="store_true", help="all data centres")
+    ap.add_argument("--community", action="store_true", help="Community Cloud instead of Secure Cloud")
+    args = ap.parse_args()
+    dc = None if args.all else args.dc
+    base = "gpuCount:1, secureCloud:%s" % ("false" if args.community else "true")
+    if dc:
+        base += ', dataCenterId:"%s"' % dc
+
+    gpus = [g for g in query("query { gpuTypes { id displayName memoryInGb } }")["gpuTypes"]
+            if not any(k in g["id"] for k in NO_RAY_TRACING)]
+    rows = {}
+    for i in range(0, len(gpus), 8):
+        parts = []
+        for n, g in enumerate(gpus[i:i + 8]):
+            aliases = ["any: lowestPrice(input:{%s}) { %s }" % (base, FIELDS)]
+            aliases += ['v%s: lowestPrice(input:{%s, allowedCudaVersions:["%s"]}) { %s }'
+                        % (v.replace(".", "_"), base, v, FIELDS) for v in VERSIONS]
+            parts.append('g%d: gpuTypes(input:{id:"%s"}) { id displayName memoryInGb %s }' % (n, g["id"], " ".join(aliases)))
+        for v in query("query { %s }" % " ".join(parts)).values():
+            if v:
+                rows[v[0]["id"]] = v[0]
+        time.sleep(1)
+
+    where = ("Community Cloud" if args.community else "Secure Cloud") + ", " + (dc or "all data centres")
+    print("RunPod hosts with a free machine: %s" % where)
+    print("%-22s %5s %6s %5s  | host CUDA version (driver branch); $/hr and RAM are the cheapest offer" % ("GPU", "VRAM", "$/hr", "RAM"))
+    print("%-22s %5s %6s %5s  | %s" % ("", "", "", "", "  ".join("%-4s" % v for v in VERSIONS)))
+    print("%-22s %5s %6s %5s  | %s" % ("", "", "", "", "  ".join("%-4s" % DRIVER[v] for v in VERSIONS)))
+    usable = []
+    for g in gpus:
+        x = rows.get(g["id"])
+        if not x or not x["any"]["stockStatus"]:
+            continue
+        cells = []
+        for v in VERSIONS:
+            o = x["v" + v.replace(".", "_")]
+            s = o["stockStatus"]
+            cells.append("%-4s" % (s[:4] if s else "."))
+            if s and v in ("12.8", "12.9", "13.0"):
+                usable.append("  %-18s CUDA %s (driver %s)  $%s/hr  %s GB RAM  %s GB VRAM  stock %s"
+                              % (x["displayName"], v, DRIVER[v], o["uninterruptablePrice"], o["minMemory"] or "?",
+                                 x["memoryInGb"], s))
+        a = x["any"]
+        print("%-22s %4sG %6s %4sG  | %s" % (x["displayName"][:22], x["memoryInGb"], a["uninterruptablePrice"],
+                                           a["minMemory"] or "?", "  ".join(cells)))
+    print()
+    if usable:
+        print("Hosts on a driver branch Isaac Sim 5.1 supports (570 to 580); it needs 32 GB RAM or more:")
+        print("\n".join(usable))
+        print("Deploy with: Additional filters > CUDA Versions > that version, and a template of the same CUDA version.")
+    else:
+        print("No ray-tracing GPU here is on a driver below the 59x branch, so Isaac Sim 5.1 cannot render on any of them.")
+    print("A100/H100-class cards are left out: they have no ray-tracing hardware.")
+
+
+if __name__ == "__main__":
+    main()

@@ -15,6 +15,7 @@ Only `/workspace` (the network volume) survives a pod restart. Everything here i
 | `shell-rah` / `shell-cho` | A terminal as that author, with their Python environment and API keys loaded. |
 | `with-keys <command>` | Inside a Claude session: run one command with your API keys (Claude itself does not hold them). |
 | `rtar-simcheck` | Check that this pod can run the simulator. Run it once on every new pod. |
+| `rtar-runpod-hosts` | Show which NVIDIA driver branch RunPod's hosts are on, per GPU type (public catalogue, needs no account or key). `--all` for every data centre. |
 | `rtar-env-save` | Save the shared simulation environment after you changed it on purpose. |
 | `rtar-help` | Print this file. |
 
@@ -100,6 +101,11 @@ This agent has no offline mode: it always needs the simulator.
 
 Results are written to `RoboDojo/eval_result/` in your own directory.
 
+The robot configuration files that upstream's install guide generates with
+`utils/update_embodiment_config_path.py` (`Assets/Robots/*/curobo.yml`) already exist in the shared
+assets, written with the shared path. Skip that step: running the script in your checkout would
+rewrite the shared files with your own path.
+
 ## After a restart, or on a new pod
 
 1. `bash /workspace/setup/bootstrap.sh`, then open a new terminal.
@@ -112,17 +118,38 @@ ones in `apt-packages.txt`), and anything you wrote outside `/workspace`.
 ## Hardware limits to know
 
 - **NVIDIA driver:** Isaac Sim 5.1 crashes at renderer start-up on host driver branch 59x. NVIDIA
-  tested it on 580.65.06. The driver belongs to the host and cannot be changed from inside a pod, so
-  a pod on a 59x driver cannot run RoboDojo evaluations (physics without cameras still works).
+  tested it on 580.65.06, and RoboDojo's maintainers say the same: use driver 570 or 580
+  ([RoboDojo issue 23](https://github.com/robodojo-benchmark/RoboDojo/issues/23); a user there confirmed
+  580.173.02 works). The driver belongs to the host and cannot be changed from inside a pod, so a pod on
+  a 59x driver cannot run RoboDojo evaluations with Isaac Sim 5.1 (physics without cameras still works).
   `rtar-simcheck` tells you which case you are in.
-- **Getting a host with the right driver:** RunPod labels each host with the CUDA version its driver
-  supports: 13.0 is driver 580, 13.2 is driver 595. When you deploy, open
-  **Additional filters → CUDA Versions** and select 13.0 only, and pick the CUDA 13.0, Ubuntu 24.04
-  version of the PyTorch template so that image and host match. Prefer a card that is not Blackwell.
-  The first thing to run on a new pod is `nvidia-smi --query-gpu=driver_version --format=csv,noheader`:
-  if it prints 59x, terminate the pod before doing anything else.
-  Tried so far: RTX PRO 4000 Blackwell (595.112.13) and RTX PRO 4500 Blackwell (595.112.07), both on
-  the CUDA 13.2 template, both crash. A driver 580 host has not been tried with this setup yet.
+- **Which RunPod hosts have which driver:** RunPod labels each host with the CUDA version its driver
+  supports: 13.0 is driver 580, 13.2 is driver 595. `rtar-runpod-hosts` reads RunPod's public catalogue
+  and shows which GPU types have free hosts on which driver branch (`--all`: every data centre,
+  `--community`: Community Cloud).
+  **On 2026-12-22 every ray-tracing GPU in RunPod's Secure Cloud, in every data centre, was on CUDA 13.2
+  (driver 595).** Secure Cloud is the only place where the network volume (`/workspace`) can be mounted.
+  The Community Cloud had hosts on drivers 570 and 580 that day; its stock changes by the minute
+  (RTX 3090, L40S, RTX 4000 Ada and RTX A4500 were seen). A pod there keeps its files on that one host
+  and cannot mount this volume.
+  To deploy on a 580 host when one exists: **Additional filters → CUDA Versions → 13.0**, with the
+  CUDA 13.0, Ubuntu 24.04 version of the PyTorch template. Prefer a card that is not Blackwell (RTX PRO
+  4000/4500/6000, RTX 50). First command on a new pod:
+  `nvidia-smi --query-gpu=driver_version --format=csv,noheader`.
+- **What was tried on driver 595 (it cannot be fixed from inside a pod):** RTX PRO 4000 Blackwell
+  (595.112.13) and RTX PRO 4500 Blackwell (595.112.07) both crash in `librtx.scenedb.plugin.so` while
+  the renderer creates its GPU tables. Tried without success: about 25 renderer settings, hiding Vulkan
+  sparse-memory support from Isaac Sim, and NVIDIA's last patch release of the same Kit line
+  (Kit 107.3.7 with its matching renderer build), which crashes at the same place.
+- **Isaac Sim 6 on driver 595:** Isaac Sim 6.3 starts and renders a camera image on this host (tested
+  2026-12-21). RoboDojo itself supports only Isaac Sim 5.1, and its maintainers do not plan to move yet
+  ([RoboDojo issue 24](https://github.com/robodojo-benchmark/RoboDojo/issues/24)). An unofficial pull
+  request that the maintainers have not reviewed
+  ([RoboDojo pull request 74](https://github.com/robodojo-benchmark/RoboDojo/pull/74)) ports RoboDojo to
+  Isaac Sim 6.1 on driver 595. It replaces the cloth physics model (2 of the 54 tasks) and claims no
+  score equivalence with 5.1. Its patch, ported to the RoboDojo version in this repository, and the
+  build recipe are in `/workspace/shared/isaacsim61-trial/`. The environment builds on this pod.
+  **No episode has been run with it here yet, and this setup has not been switched to it.**
 - **GPUs to avoid:** A100/H100-class cards (no ray-tracing hardware, unsupported by Isaac Sim).
 - **Memory:** Isaac Sim needs 32 GB RAM as a minimum. Both authors share one GPU and one pool of RAM,
   so two simulations at once need room for both. `nvidia-smi` shows who is using the GPU.

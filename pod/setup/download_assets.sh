@@ -23,5 +23,17 @@ for d in Robots Object Material Eval_Layout; do
   [[ -d $DEST/Assets/$d ]] || rtar_die "Assets/$d missing after download"
 done
 ln -sfn "$DEST/Assets" "$RTAR_ASSETS"
+# RoboDojo reads Assets/Robots/<robot>/curobo.yml. Upstream generates these from curobo_tmp.yml with
+# utils/update_embodiment_config_path.py, which bakes in the absolute path of the folder that holds
+# Assets/. Generate them here with the shared path instead, so the same files are right for every
+# checkout that links RoboDojo/Assets -> $RTAR_ASSETS. Do not run the upstream script in a checkout:
+# it would rewrite these shared files with that checkout's path.
+root=$(dirname "$RTAR_ASSETS"); n=0
+while IFS= read -r tmpl; do
+  sed -e "s|\${ASSETS_PATH}|$root|g" -e "s|\$ASSETS_PATH|$root|g" "$tmpl" > "${tmpl%_tmp.yml}.yml"
+  n=$((n + 1))
+done < <(find "$DEST/Assets/Robots" -name '*_tmp.yml')
+(( n > 0 )) || rtar_die "no Assets/Robots/**/*_tmp.yml templates found"
+rtar_log "generated $n robot config file(s) with ASSETS_PATH=$root"
 echo "$REV" > "$DEST/ASSETS_REVISION"
 rtar_log "assets ready: $RTAR_ASSETS -> $DEST/Assets ($(cat "$DEST/Assets/ASSET_VERSION.json" 2>/dev/null | tr -d '\n' | cut -c1-200))"
