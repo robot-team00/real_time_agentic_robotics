@@ -154,7 +154,14 @@ class VariantTest(unittest.TestCase):
         record = policy.audit_config()["policy_config"]["realtime"]
         self.assertEqual(
             record,
-            {"waypoints": 0, "note": True, "predict": False, "skills": False, "guard_mm": 25.0},
+            {
+                "waypoints": 0,
+                "note": True,
+                "predict": False,
+                "skills": False,
+                "free": False,
+                "guard_mm": 25.0,
+            },
         )
         chunks = self.run_episode(policy)
         self.assertEqual([c["tool"] for c in chunks], ["move_eef"] * 3 + ["give_up"])
@@ -298,6 +305,45 @@ class VariantTest(unittest.TestCase):
         self.assertTrue(outcome.repairable)
         self.assertIn("target for 'right_z' is outside", outcome.tool_result)
         self.assertEqual(policy._queue, [])
+
+    def test_translate_and_rotate_are_offsets_from_the_measured_pose(self) -> None:
+        policy = self.start(script="free", moves=2, L4_INSPECT_RT_FREE="1")
+        names = [tool["function"]["name"] for tool in policy._tools]
+        self.assertEqual(names, ["move_eef", "translate", "rotate", "give_up"])
+        self.assertIn("translate and rotate", policy._system_message())
+        before = policy._measured_values(self.world.observation(), "right")
+        chunks = self.run_episode(policy)
+        self.assertEqual([c.get("source") for c in chunks], ["translate", "rotate", None])
+        self.assertEqual(
+            [c["tool"] for c in policy.transcript()], ["translate", "rotate", "give_up"]
+        )
+        self.assertEqual(len(self.fake.records), 3)
+        after = policy._measured_values(self.world.observation(), "right")
+        self.assertAlmostEqual(after["z"] - before["z"], 0.02, places=3)
+        self.assertAlmostEqual(after["x"], before["x"], places=3)
+        self.assertAlmostEqual(after["yaw_deg"] - before["yaw_deg"], 10.0, places=1)
+        self.assertAlmostEqual(after["pitch_deg"], before["pitch_deg"], places=1)
+        self.assert_history_was_only_appended_to()
+
+    def test_free_space_arguments_are_checked(self) -> None:
+        measured = {"x": 0.3, "y": 0.0, "z": 0.9, "pitch_deg": 0.0, "roll_deg": 0.0, "yaw_deg": 0.0}
+        for name, arguments, message in (
+            ("translate", {"arm": "middle", "dz": 0.1}, "arm must be one of"),
+            ("translate", {"arm": "right"}, "at least one non-zero offset"),
+            ("translate", {"arm": "right", "dz": "up"}, "must be a finite number"),
+            ("translate", {"arm": "right", "dyaw_deg": 5}, "does not take 'dyaw_deg'"),
+            ("rotate", {"arm": "left", "dz": 0.1}, "does not take 'dz'"),
+        ):
+            targets, error = realtime.free_targets(name, arguments, measured)
+            self.assertEqual(targets, {})
+            self.assertIn(message, error or "")
+        targets, error = realtime.free_targets(
+            "translate", {"arm": "left", "dx": -0.05, "dz": 0.1}, measured
+        )
+        self.assertIsNone(error)
+        self.assertEqual(sorted(targets), ["left_x", "left_z"])
+        self.assertAlmostEqual(targets["left_x"], 0.25)
+        self.assertAlmostEqual(targets["left_z"], 1.0)
 
     def test_settings_out_of_range_are_refused(self) -> None:
         with self.assertRaises(eef.InfrastructureFailure):

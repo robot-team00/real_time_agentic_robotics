@@ -17,6 +17,9 @@ thinking to, so they cannot change between calls.
 ``L4_INSPECT_RT_SKILLS=1``     the tools ``grasp`` and ``place``: the model names
     where, and the contact phase (approach, descend, close or open, retreat) is
     run locally, closed-loop on the measured state, without a model call.
+``L4_INSPECT_RT_FREE=1``       the tools ``translate`` and ``rotate``: a relative
+    motion of one arm's grasp point with nothing else to fill in, for motion
+    through free space. move_eef stays the tool for work in contact.
 ``L4_INSPECT_RT_GUARD_MM``     a local sequence stops when a step ends farther than
     this from its target (default 25).
 """
@@ -32,6 +35,15 @@ import numpy as np
 from . import pose
 
 SKILL_NAMES = ("grasp", "place")
+FREE_NAMES = ("translate", "rotate")
+_FREE_AXES = {
+    "translate": (("dx", "x"), ("dy", "y"), ("dz", "z")),
+    "rotate": (
+        ("droll_deg", "roll_deg"),
+        ("dpitch_deg", "pitch_deg"),
+        ("dyaw_deg", "yaw_deg"),
+    ),
+}
 # The two fingers together are less than this far from fully closed only when
 # nothing is between them. The gripper reading of the observation cannot show
 # that: it is the command after a clamp, and reads 0.00 for any object thinner
@@ -49,6 +61,7 @@ class Settings:
     note: bool = True
     predict: bool = False
     skills: bool = False
+    free: bool = False
     guard_mm: float = 25.0
 
     def problem(self) -> str | None:
@@ -60,7 +73,7 @@ class Settings:
 
     @property
     def any(self) -> bool:
-        return bool(self.waypoints) or not self.note or self.predict or self.skills
+        return bool(self.waypoints) or not self.note or self.predict or self.skills or self.free
 
     def as_record(self) -> dict[str, Any]:
         return {
@@ -68,6 +81,7 @@ class Settings:
             "note": self.note,
             "predict": self.predict,
             "skills": self.skills,
+            "free": self.free,
             "guard_mm": self.guard_mm,
         }
 
@@ -135,9 +149,86 @@ def tools(
             {"type": "object", "properties": properties, "required": required},
         )
     ]
+    if settings.free:
+        result.extend(_free_tools(function))
     if settings.skills:
         result.extend(_skill_tools(function))
     return [*result, *terminal_tools]
+
+
+def _free_tools(
+    function: Callable[[str, str, dict[str, Any]], dict[str, Any]],
+) -> list[dict[str, Any]]:
+    arm = {"type": "string", "enum": list(pose.ARMS)}
+    number = {"type": "number"}
+    translate = function(
+        "translate",
+        (
+            "Move one arm's grasp point through free space by an offset from where it "
+            "is now, in world-frame metres: dx, dy, dz. Omitted offsets are 0. The "
+            "orientation and the gripper stay as they are."
+        ),
+        {
+            "type": "object",
+            "properties": {"arm": arm, "dx": number, "dy": number, "dz": number},
+            "required": ["arm"],
+        },
+    )
+    rotate = function(
+        "rotate",
+        (
+            "Turn one arm's tool in free space about its grasp point by an offset from "
+            "its current orientation, in degrees: droll_deg, dpitch_deg, dyaw_deg, each "
+            "added to the dimension of the same name that move_eef takes. Omitted "
+            "offsets are 0. The grasp point and the gripper stay where they are."
+        ),
+        {
+            "type": "object",
+            "properties": {
+                "arm": arm,
+                "droll_deg": number,
+                "dpitch_deg": number,
+                "dyaw_deg": number,
+            },
+            "required": ["arm"],
+        },
+    )
+    return [translate, rotate]
+
+
+def free_targets(
+    name: str,
+    arguments: Mapping[str, Any],
+    measured: Mapping[str, float] | None,
+) -> tuple[dict[str, float], str | None]:
+    """Turn a translate or rotate call into absolute move_eef dimensions."""
+    arm = arguments.get("arm")
+    if arm not in pose.ARMS:
+        return {}, f"{name}.arm must be one of {list(pose.ARMS)}, got {arm!r}"
+    if measured is None:
+        return {}, f"{name}: the {arm} arm's pose is not available"
+    unknown = sorted(set(arguments) - {"arm"} - {key for key, _ in _FREE_AXES[name]})
+    if unknown:
+        return {}, f"{name} does not take {unknown[0]!r}"
+    targets: dict[str, float] = {}
+    for key, axis in _FREE_AXES[name]:
+        try:
+            offset = _number(arguments, key, 0.0)
+        except ValueError as error:
+            return {}, f"{name}: {error}"
+        if offset:
+            value = float(measured[axis]) + offset
+            if axis.endswith("_deg"):
+                low, high = pose.bounds(f"{arm}_{axis}")
+                # Angles are reported within one turn; an offset may step over the seam.
+                if value > high and value - 360.0 >= low:
+                    value -= 360.0
+                elif value < low and value + 360.0 <= high:
+                    value += 360.0
+            targets[f"{arm}_{axis}"] = value
+    if not targets:
+        return {}, f"{name} needs at least one non-zero offset"
+    return targets, None
 
 
 def _skill_tools(
@@ -205,7 +296,7 @@ def _skill_tools(
 
 def system_text(settings: Settings) -> str:
     """Paragraphs added to the system message; empty when all variants are off."""
-    if not (settings.waypoints or settings.predict or settings.skills):
+    if not (settings.waypoints or settings.predict or settings.skills or settings.free):
         return ""
     parts = [
         "\n\nReal-time operation (this section overrides the notes above where they "
@@ -226,6 +317,17 @@ def system_text(settings: Settings) -> str:
             "where you stop just above it and look once before committing. The advice "
             "above to keep corrections to a few millimetres per call applies there and "
             "after a sequence has failed, not to travel and not to ordinary grasps."
+        )
+    if settings.free:
+        parts.append(
+            "Two kinds of motion, two kinds of call. Through free space, where nothing "
+            "is touched and a centimetre does not matter (travel, approach, retreat, "
+            "turning the tool, moving an arm for a view), use translate and rotate: "
+            "they take an offset and nothing else, so decide them at a glance and do "
+            "not deliberate. Keep move_eef, with its absolute pose, gripper and note, "
+            "for the contact-rich part: the last centimetres onto an object, closing "
+            "and opening the jaws, insertion, pressing and release, where you look "
+            "closely and correct."
         )
     if settings.skills:
         parts.append(

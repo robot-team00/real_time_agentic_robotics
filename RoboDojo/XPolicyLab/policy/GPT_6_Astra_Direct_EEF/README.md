@@ -137,6 +137,7 @@ Planner overrides (environment):
 | `L4_INSPECT_RT_NOTE` | `1` | `0` removes the `note` field from `move_eef` |
 | `L4_INSPECT_RT_PREDICT` | `0` | `1` adds the prediction paragraph to the system message and an `expect` field |
 | `L4_INSPECT_RT_SKILLS` | `0` | `1` adds the tools `grasp` and `place`, whose contact phase runs locally without a model call |
+| `L4_INSPECT_RT_FREE` | `0` | `1` adds the tools `translate` and `rotate` (a relative offset of one arm, nothing else) for motion through free space; `move_eef` stays for contact |
 | `L4_INSPECT_RT_GUARD_MM` | `25` | a local sequence stops when a step ends farther than this from its target |
 | `L4_INSPECT_DEPTH` | `off` | must stay `off` or unset |
 

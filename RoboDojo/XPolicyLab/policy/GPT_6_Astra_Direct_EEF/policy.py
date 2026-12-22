@@ -97,6 +97,7 @@ class EefAgentPolicy(JointAgentPolicy):
             note=_optional_bool(env, "L4_INSPECT_RT_NOTE", True),
             predict=_optional_bool(env, "L4_INSPECT_RT_PREDICT", False),
             skills=_optional_bool(env, "L4_INSPECT_RT_SKILLS", False),
+            free=_optional_bool(env, "L4_INSPECT_RT_FREE", False),
             guard_mm=_optional_float(env, "L4_INSPECT_RT_GUARD_MM", 25.0),
         )
         problem = self._rt.problem()
@@ -331,8 +332,10 @@ class EefAgentPolicy(JointAgentPolicy):
     # ------------------------------------------------------------------ #
 
     def _is_motion_tool(self, name: str) -> bool:
-        return name == self.motion_tool_name or (
-            self._rt.skills and name in realtime.SKILL_NAMES
+        return (
+            name == self.motion_tool_name
+            or (self._rt.skills and name in realtime.SKILL_NAMES)
+            or (self._rt.free and name in realtime.FREE_NAMES)
         )
 
     def act(self, observation: Observation) -> ActionChunk:
@@ -431,6 +434,16 @@ class EefAgentPolicy(JointAgentPolicy):
         arguments: Mapping[str, Any],
         observation: Observation,
     ) -> MotionOutcome:
+        if name in realtime.FREE_NAMES and self._rt.free:
+            targets, error = realtime.free_targets(
+                name, arguments, self._measured_values(observation, str(arguments.get("arm")))
+            )
+            if error:
+                return self._repair(error)
+            outcome = self._single_motion({"targets": targets}, observation)
+            if outcome.chunk is not None and isinstance(outcome.chunk.meta.get("trace"), dict):
+                outcome.chunk.meta["trace"]["source"] = name
+            return outcome
         if name in realtime.SKILL_NAMES and self._rt.skills:
             steps, error = realtime.expand_skill(
                 name, arguments, self._measured_values(observation, str(arguments.get("arm")))

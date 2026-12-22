@@ -51,7 +51,7 @@ EFFORT_LEVELS = ("low", "medium", "high", "xhigh", "max")
 #   skills        with the tools grasp and place on offer: one grasp in the air (nothing is
 #                 held, so its lift is skipped), one place, then moves as in lift
 SCRIPTS = ("lift", "text-first", "truncate", "bad-move", "refuse", "overloaded", "stream-error",
-           "cut-short", "skills")
+           "cut-short", "skills", "free")
 MIN_CACHEABLE_TOKENS = 512
 LOOKBACK_POSITIONS = 20
 CACHE_TTL_S = {"5m": 300.0, "1h": 3600.0}
@@ -477,6 +477,12 @@ class FakeClaude:
                 "targets": {"no_such_dimension": 0.0},
                 "note": "Scripted stand-in, no model: a move the agent refuses.",
             }
+        elif self.script == "free" and "translate" in tools and moved < 2:
+            # One of each free-space tool: an offset and nothing else.
+            name = "translate" if moved == 0 else "rotate"
+            arguments = (
+                {"arm": "right", "dz": 0.02} if moved == 0 else {"arm": "right", "dyaw_deg": 10}
+            )
         elif self.script == "skills" and "grasp" in tools and moved < 2 and observed:
             # A grasp 4 cm below the hand, in the air: the jaws close on nothing,
             # so the agent has to skip the lift and say so. Then a place.
