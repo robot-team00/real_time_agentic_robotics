@@ -36,7 +36,13 @@ unset ROBODOJO_ENABLE_METRIC_DEPTH
 BENCH_ROOT="$(cd "${XPL_ROOT}/.." && pwd)"
 export ROBODOJO_ROOT="${ROBODOJO_ROOT:-${BENCH_ROOT}/RoboDojo-eval}"
 export L4_INSPECT_REASONING_EFFORT="${L4_INSPECT_REASONING_EFFORT:-medium}"
-export L4_INSPECT_KEEP_ALL_IMAGES="${L4_INSPECT_KEEP_ALL_IMAGES:-0}"
+# Claude rejects a conversation whose earlier turns were edited, and replacing
+# old images with stubs is such an edit: the Claude planner keeps every image.
+if [[ "${L4_INSPECT_PLANNER:-sonnet}" =~ ^(sonnet|fable)$ ]]; then
+    export L4_INSPECT_KEEP_ALL_IMAGES="${L4_INSPECT_KEEP_ALL_IMAGES:-1}"
+else
+    export L4_INSPECT_KEEP_ALL_IMAGES="${L4_INSPECT_KEEP_ALL_IMAGES:-0}"
+fi
 export L4_INSPECT_IMAGE_HORIZON="${L4_INSPECT_IMAGE_HORIZON:-2}"
 
 policy_server_port=$(bash "${UTILS_DIR}/get_free_port.sh")
@@ -52,7 +58,7 @@ fi
 export L4_INSPECT_TRACE_DIR="${L4_INSPECT_TRACE_DIR:-${_trace_root}/${task_name}/seed-${seed}}"
 mkdir -p "${L4_INSPECT_TRACE_DIR}"
 condition="${XPL_CONDITION:-L4-inspect-local}"
-additional_info="condition=${condition},planner=${L4_INSPECT_PLANNER:-astra},model=${L4_INSPECT_MODEL:-},depth=off,keep_all_images=${L4_INSPECT_KEEP_ALL_IMAGES:-1},image_horizon=${L4_INSPECT_IMAGE_HORIZON:-2},max_llm_calls=${L4_INSPECT_MAX_LLM_CALLS:-100},action_type=${action_type}"
+additional_info="condition=${condition},planner=${L4_INSPECT_PLANNER:-sonnet},model=${L4_INSPECT_MODEL:-},depth=off,keep_all_images=${L4_INSPECT_KEEP_ALL_IMAGES:-1},image_horizon=${L4_INSPECT_IMAGE_HORIZON:-2},max_llm_calls=${L4_INSPECT_MAX_LLM_CALLS:-100},action_type=${action_type}"
 
 cleanup() {
     if [[ -n "${SERVER_PID:-}" ]]; then

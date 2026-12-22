@@ -43,6 +43,37 @@ require_client_deps() {
         echo "[CLIENT][ERROR] Run: bash ${SCRIPT_DIR}/install.sh ${python_bin}" >&2
         exit 1
     fi
+    if [[ "${L4_INSPECT_PLANNER:-sonnet}" =~ ^(sonnet|fable)$ ]] && ! check_output=$("${python_bin}" -c \
+        'from importlib.metadata import version; assert version("anthropic") == "2.24.0"' 2>&1); then
+        echo "[CLIENT][ERROR] Required anthropic==2.24.0 is missing or wrong version." >&2
+        echo "${check_output}" >&2
+        echo "[CLIENT][ERROR] Run: bash ${SCRIPT_DIR}/install.sh ${python_bin}" >&2
+        exit 1
+    fi
+}
+
+# The simulator takes minutes to start, and the agent looks for its key only
+# after that. Stop a run that has no key before it starts.
+require_model_key() {
+    local names="${L4_INSPECT_API_KEY_ENV:-}"
+    if [[ -z "${names}" ]]; then
+        [[ "${L4_INSPECT_PLANNER:-sonnet}" =~ ^(sonnet|fable)$ ]] || return 0
+        names="ANTHROPIC_API_KEY"
+    fi
+    # A Claude planner sends its key to whatever L4_INSPECT_BASE_URL names.
+    if [[ "${L4_INSPECT_PLANNER:-sonnet}" =~ ^(sonnet|fable)$ && -n "${L4_INSPECT_BASE_URL:-}" \
+        && ! "${L4_INSPECT_BASE_URL}" =~ ^https?://(api\.anthropic\.com|127\.0\.0\.1|localhost)([:/]|$) ]]; then
+        echo "[CLIENT][ERROR] L4_INSPECT_BASE_URL is set to another host than api.anthropic.com for a Claude planner. Unset it (look in your .env), or name another planner." >&2
+        exit 1
+    fi
+    local name
+    for name in ${names//,/ }; do
+        if [[ -n "${!name:-}" ]]; then
+            return 0
+        fi
+    done
+    echo "[CLIENT][ERROR] No model key: ${names} is not set in this command's environment." >&2
+    exit 1
 }
 
 resolve_client_python() {
@@ -94,6 +125,8 @@ if [[ "${EVAL_ENV_TYPE:-sim}" == "debug" ]]; then
         --eval_episode_num 1 \
         --eval_batch false
 fi
+
+require_model_key
 
 if [[ "${EVAL_ENV_TYPE:-sim}" != "debug" ]]; then
     eval_env_path="${eval_env_conda_env}"

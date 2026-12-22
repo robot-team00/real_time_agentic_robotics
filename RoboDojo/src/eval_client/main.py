@@ -134,7 +134,7 @@ if enable_monitor:
 
 # Isaac Sim 6: use the experience file and Kit settings the 6.1 port was validated with
 # (the default experience, isaaclab.python.kit, cannot be loaded by Isaac Sim 6.1).
-from src.eval_client.isaacsim6_launch import apply_isaacsim6_launch_defaults
+from src.eval_client.isaacsim6_launch import apply_isaacsim6_launch_defaults, run_to_exit
 
 apply_isaacsim6_launch_defaults(args_cli)
 
@@ -515,4 +515,5 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    # Ours: a failure that leaves main() ends the process instead of leaving the simulator running.
+    run_to_exit(main)

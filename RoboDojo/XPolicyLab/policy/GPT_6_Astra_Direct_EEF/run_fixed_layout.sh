@@ -22,9 +22,15 @@ policy_name="${XPL_POLICY_NAME:-GPT_6_Astra_Direct_EEF}"
 # supplies it together with the API surface it is served on; pinning a model
 # here would silently win over that and run the default one under the other
 # planner's name -- an episode that looks like the condition it is not.
-export L4_INSPECT_PLANNER="${L4_INSPECT_PLANNER:-astra}"
+export L4_INSPECT_PLANNER="${L4_INSPECT_PLANNER:-sonnet}"
 export L4_INSPECT_REASONING_EFFORT="${L4_INSPECT_REASONING_EFFORT:-medium}"
-export L4_INSPECT_KEEP_ALL_IMAGES="${L4_INSPECT_KEEP_ALL_IMAGES:-0}"
+# A Claude planner keeps every image and has no worker process: see eval.sh.
+if [[ "${L4_INSPECT_PLANNER}" =~ ^(sonnet|fable)$ ]]; then
+    export L4_INSPECT_KEEP_ALL_IMAGES="${L4_INSPECT_KEEP_ALL_IMAGES:-1}"
+    export L4_INSPECT_HARD_TIMEOUT_S="${L4_INSPECT_HARD_TIMEOUT_S:-0}"
+else
+    export L4_INSPECT_KEEP_ALL_IMAGES="${L4_INSPECT_KEEP_ALL_IMAGES:-0}"
+fi
 export L4_INSPECT_IMAGE_HORIZON="${L4_INSPECT_IMAGE_HORIZON:-2}"
 # Keep a malformed provider response out of Isaac's process. The worker is
 # cheap to replace; rebuilding the simulator is not.

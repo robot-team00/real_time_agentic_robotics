@@ -6,14 +6,19 @@ no experiment has been run yet. This file says where things stand and what to do
 `README.md` describes the repository, `CLAUDE.md` is the standing guide for Claude Code, and
 `pod/setup/README.md` describes the machine (on the pod: `/workspace/README.md`, or `rtar-help`).
 
+**Newer: [`POD_STATUS.md`](POD_STATUS.md).** Later on the same day the pod was replaced and the
+agent's model was decided: Claude Sonnet 5.6 for now. `POD_STATUS.md` has the state of the current pod, what
+each author does next and the prompts for the first session. Where this file says something else
+about hardware, timings, what has been run or the model, `POD_STATUS.md` is right.
+
 ## Where things stand
 
 - **One shared GPU pod, simulation only.** Everything that has to survive a pod restart is on the
   network volume, `/workspace`. After every restart, and on every new pod, run
   `bash /workspace/setup/bootstrap.sh` (about 2 minutes) and open a new terminal.
 - **Each author has their own** directory, git branch, copy of RoboDojo, Python environments,
-  API-key file and Claude Code login. Isaac Sim, the 42 GB of assets, the GPU, the RAM and about
-  ten CPU cores are shared.
+  API-key file and Claude Code login. Isaac Sim, the 42 GB of assets, the GPU, the RAM and the CPU
+  cores are shared.
 
   | | `rah` | `cho` |
   |---|---|---|
@@ -25,10 +30,10 @@ no experiment has been run yet. This file says where things stand and what to do
   officially supports, Isaac Sim 5.1, cannot render on the GPU hosts available to us. Success rates
   measured here are not comparable with RoboDojo's published numbers, and the paper has to say so
   (`README.md`, "Simulator version").
-- **`main`, `rah` and `cho` are identical** at the commit that added this file. There is no research
-  code yet.
+- **`rah` and `cho` are identical.** There is no research code yet.
 
-What was checked on the pod (2026-12-22, RTX PRO 4500 Blackwell), and what was not:
+What was checked on the previous pod (2026-12-22, RTX PRO 4500 Blackwell), and what was not. For
+the current pod, see `POD_STATUS.md`.
 
 | Checked | Result |
 |---|---|
@@ -45,20 +50,21 @@ checked: any other task, the cloth and liquid tasks in particular, and two simul
 
 ## Once, for each author
 
-1. Start your Claude Code: `claude-rah` or `claude-cho`. `cho` logs in once with `/login`. Put
-   `--tmux` first to keep the session alive when your connection drops.
-2. Tell git who you are. Both authors use the `root` account, so nothing is guessed:
+1. Tell git who you are. Both authors use the `root` account, so nothing is guessed:
    `git -C /workspace/authors/<you> config user.name "..."`, and the same for `user.email`. The
    repository is public: use your GitHub no-reply address if you do not want your e-mail in commits.
-3. Put your model endpoint and your API key into `/workspace/authors/<you>/.env`. The file says what
-   to fill in. The stock agent cannot reach a model without it: its built-in endpoint is an address
-   inside its authors' company network.
+2. Put your Anthropic API key into `/workspace/authors/<you>/.env`: remove the `#` in front of
+   `ANTHROPIC_API_KEY=` and add the key. The agent's model is Claude Sonnet 5.6. Do this yourself in
+   a terminal, so that the key does not pass through Claude.
+3. Start your Claude Code: `claude-rah --tmux` or `claude-cho --tmux`. With `--tmux` the session
+   stays alive when your connection drops, and the same command brings you back to it. `cho` logs
+   in once with `/login`.
 
 ## First steps of the experiment
 
 Run everything inside `claude-<you>` or `shell-<you>`.
 
-1. **Check your environment** (3 minutes).
+1. **Check your environment** (3 minutes; about 5 on the current pod).
 
    ```bash
    cd "$ROBODOJO_ROOT"
@@ -71,6 +77,9 @@ Run everything inside `claude-<you>` or `shell-<you>`.
    nothing.
 
 2. **Run the stock agent once.** This is the baseline that every new method is compared with.
+   The agent's model is Claude Sonnet 5.6, which it calls through the client described in
+   `POD_STATUS.md`, "The model". That section has the settings, the checks that cost nothing and
+   what a run can cost: read it before this step.
 
    ```bash
    cd "$ROBODOJO_ROOT/XPolicyLab"
@@ -95,7 +104,7 @@ Run everything inside `claude-<you>` or `shell-<you>`.
 
 ## The stock agent, in short
 
-Read from the code on 2026-12-22. Only the part up to the first model call has been run here.
+Read from the code on 2026-12-22, on the previous pod. `POD_STATUS.md` says what has been run since.
 
 - One turn (`inspect/deploy.py`, `eval_one_episode`): the agent takes the camera images and the joint
   state and asks the model. The model answers by calling the tool `move_eef` with end-effector
@@ -104,9 +113,10 @@ Read from the code on 2026-12-22. Only the part up to the first model call has b
 - **The simulator is not stepped while the agent waits for the model.** Simulated time stands still
   during a model call. A slow model costs wall-clock time and nothing else: as the harness stands,
   whether the task succeeds does not depend on how long the model takes.
-- The model call is made in `inspect/policy.py` (class `AzureAgentClient`) with the OpenAI Python
-  client's Responses API, inside the simulator's process. If `L4_INSPECT_HARD_TIMEOUT_S` is above
-  zero, each call is made in a new worker process instead (`inspect/planner_http_worker.py`).
+- The model call is made in `inspect/policy.py` (class `AzureAgentClient`), inside the simulator's
+  process. Upstream's planners use the OpenAI Python client's Responses API. Claude Sonnet 5.6,
+  the default here, is called through `inspect/claude_messages.py` and the Anthropic SDK
+  (`POD_STATUS.md`, "The model").
 - `latency_s` in the transcript is measured around that call and includes retries. Planning and
   playing out a move are not timed, only counted in simulation steps.
 - Settings are environment variables that start with `L4_INSPECT_`. `eval.sh` sets reasoning effort
@@ -130,7 +140,8 @@ Read from the code on 2026-12-22. Only the part up to the first model call has b
 ## Traps that cost time
 
 - **Exit code 0 does not mean that an episode ran.** A crash inside policy or agent code is caught
-  and counted as a failed episode. Look for an `"error"` entry in `_result.json`.
+  and counted as a failed episode. Look for an `"error"` entry in `_result.json`. The LLM agent's
+  failures do not show up there: see `POD_STATUS.md`, Known problems, 11.
 - The demo policy needs `--action-type joint`.
 - Only `/workspace` survives a restart. Keep results, notes and checkpoints there.
 - The first run of a scene that has not been rendered on this GPU takes minutes longer, because
@@ -145,7 +156,10 @@ RunPod Secure Cloud in the data centre of the volume, the same template, a ray-t
 `pod/setup/README.md`, "After a restart, or on a new pod", has the details.
 
 On the new pod: `bash /workspace/setup/bootstrap.sh`, a new terminal, then your Claude with the
-prompt below.
+prompt below. This was done on 2026-12-22 for the current pod (RTX 4000 Ada), and `POD_STATUS.md`
+has the result: do not repeat it there. Before the prompt is used on another pod, read
+`POD_STATUS.md`, Known problems, 7: its last step, `rtar-env-save`, keeps only the newest two
+snapshots.
 
 ```text
 This is a new pod attached to our network volume: the GPU and the host have changed, the files
@@ -169,70 +183,6 @@ failure: describe the failure and stop, because the other author depends on the 
 
 ## Prompts for the first session
 
-Paste the one for you as the first message in your Claude Code. It makes your Claude check the
-setup, run the baseline and report where the time goes. Describe the method you want to test once
-you have seen the baseline.
-
-For `rah`, in `claude-rah`:
-
-```text
-I'm rah, one of the two authors of a paper on real-time agentic robotics. A robot agent driven by
-an LLM waits a long time on every model call. We want to propose methods that make such agents
-usable in real time, and test them in simulation with the RoboDojo benchmark on this shared pod.
-My co-author cho works in /workspace/authors/cho on branch cho with their own Claude. You and I
-work in /workspace/authors/rah on branch rah.
-
-An earlier session set the pod up, and no experiment has been run yet. Start by reading
-START_HERE.md and CLAUDE.md in this directory and /workspace/README.md. They say what has been
-checked, what has not, and where the traps are.
-
-Then do these in order:
-1. Check that the setup works for me: run RoboDojo's doctor and the one-episode demo run from
-   START_HERE.md, and confirm from the result file that the episode really ran.
-2. Run the stock LLM agent (RoboDojo/XPolicyLab/policy/GPT_6_Astra_Direct_EEF) for one episode of
-   general_pickup with the settings in my .env, first capped at 10 model calls, then without the
-   cap. If the endpoint, key or model is not configured, tell me exactly what to put into .env
-   and do not work around it. This agent has never talked to a real model on this pod, so expect
-   to debug the first run.
-3. Report the baseline from that run's transcript: how many model calls, the latency of each, the
-   time spent waiting for the model against the wall-clock time of the episode, how many
-   simulation steps were executed, and whether the task succeeded.
-
-Stop there and show me the numbers. I will then describe the first method I want to test. Do not
-design methods on your own, but do tell me what you notice about where the time goes.
-
-With every number, say that it comes from Isaac Sim 6.1 with the unofficial port, which GPU the
-pod has, and whether another simulation was running at the time.
-```
-
-For `cho`, in `claude-cho`:
-
-```text
-I'm cho, one of the two authors of a paper on real-time agentic robotics. A robot agent driven by
-an LLM waits a long time on every model call. We want to propose methods that make such agents
-usable in real time, and test them in simulation with the RoboDojo benchmark on this shared pod.
-My co-author rah works in /workspace/authors/rah on branch rah with their own Claude. You and I
-work in /workspace/authors/cho on branch cho.
-
-An earlier session set the pod up, and no experiment has been run yet. Start by reading
-START_HERE.md and CLAUDE.md in this directory and /workspace/README.md. They say what has been
-checked, what has not, and where the traps are.
-
-Then do these in order:
-1. Check that the setup works for me: run RoboDojo's doctor and the one-episode demo run from
-   START_HERE.md, and confirm from the result file that the episode really ran.
-2. Run the stock LLM agent (RoboDojo/XPolicyLab/policy/GPT_6_Astra_Direct_EEF) for one episode of
-   general_pickup with the settings in my .env, first capped at 10 model calls, then without the
-   cap. If the endpoint, key or model is not configured, tell me exactly what to put into .env
-   and do not work around it. This agent has never talked to a real model on this pod, so expect
-   to debug the first run.
-3. Report the baseline from that run's transcript: how many model calls, the latency of each, the
-   time spent waiting for the model against the wall-clock time of the episode, how many
-   simulation steps were executed, and whether the task succeeded.
-
-Stop there and show me the numbers. I will then describe the first method I want to test. Do not
-design methods on your own, but do tell me what you notice about where the time goes.
-
-With every number, say that it comes from Isaac Sim 6.1 with the unofficial port, which GPU the
-pod has, and whether another simulation was running at the time.
-```
+They are in `POD_STATUS.md`, section "Prompts for the first session": one for `rah` and one for
+`cho`, written for the current pod and for Claude Sonnet 5.6. Paste yours as the first message in
+your Claude Code.

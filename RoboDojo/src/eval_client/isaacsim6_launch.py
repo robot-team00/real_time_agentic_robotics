@@ -13,9 +13,11 @@ every policy's ``eval.sh`` work unchanged. Anything the caller passes explicitly
 
 from __future__ import annotations
 
+from importlib import metadata
 import math
 import os
-from importlib import metadata
+import sys
+import traceback
 
 HEADLESS_RENDERING_EXPERIENCE = "isaaclab.python.headless.rendering.kit"
 MAX_KIT_THREADS = 16  # the value the port's validation runs used
@@ -82,3 +84,35 @@ def apply_isaacsim6_launch_defaults(args) -> bool:
         f" added kit settings: {' '.join(missing) or '(none)'}"
     )
     return True
+
+
+def run_to_exit(main) -> None:
+    """Run the eval client's ``main`` and end the process if it fails.
+
+    An exception that leaves ``main`` used to leave the simulator running. Isaac Sim then shuts
+    down by itself at interpreter exit ("SimulationApp.close() was not called explicitly"), and on
+    Isaac Sim 6.1 that shutdown did not finish: the process kept its GPU memory, and its place as
+    the shared pod's one simulation, until someone stopped it. Seen on 2026-12-22 after an LLM
+    agent's ``InfrastructureFailure`` (a rejected API key), which derives from ``BaseException`` so
+    that no handler inside ``main`` swallows it.
+
+    Here the traceback is printed and the process ends at once with exit code 1, without that
+    shutdown. ``sys.exit`` and Ctrl-C are passed on as before.
+    """
+    try:
+        main()
+    except (SystemExit, KeyboardInterrupt):
+        raise
+    except BaseException:
+        # The PhysX warning monitor may hold stdout and stderr in pipes that its
+        # threads drain; os._exit would end them before the text is forwarded.
+        try:
+            from src.eval_client.recovery import _restore_monitored_stdio
+
+            _restore_monitored_stdio()
+        except Exception:
+            pass
+        traceback.print_exc()
+        sys.stdout.flush()
+        sys.stderr.flush()
+        os._exit(1)

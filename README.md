@@ -9,13 +9,16 @@ Two authors work in this repository, each on their own branch and in their own d
 shared GPU pod. This file describes the repository for both authors. `CLAUDE.md` is the same
 information written for the Claude Code sessions that work alongside them.
 
-**New here, or starting the experiments? Read [`START_HERE.md`](START_HERE.md) first:** where the
-setup stands, what to do first, and a prompt for your Claude Code session.
+**New here, or starting the experiments? Read [`POD_STATUS.md`](POD_STATUS.md) first:** where
+things stand on the current pod, what each author does next, and a prompt for your Claude Code
+session. [`START_HERE.md`](START_HERE.md) is the older hand-off from the pod setup: how the stock
+agent works and how to run it. The agent's model is Claude Sonnet 5.6 for now.
 
 ## What is in the repository
 
 ```
-START_HERE.md                 hand-off from the pod setup: status, first steps, prompts for Claude Code
+POD_STATUS.md                 newest hand-off: the current pod, the agent's model, next steps, prompts for Claude Code
+START_HERE.md                 hand-off from the pod setup: the stock agent, first steps, traps
 RoboDojo/                     our copy of the RoboDojo benchmark (upstream commit in UPSTREAM.lock)
 RoboDojo/XPolicyLab/          our copy of XPolicyLab: policy servers and the LLM agent harnesses
   policy/GPT_6_Astra_Direct_EEF/   the stock LLM agent: the model picks end-effector targets through
@@ -52,8 +55,8 @@ Everything about the machine is in [`pod/setup/README.md`](pod/setup/README.md) 
 2. Start your own Claude Code: `claude-rah` or `claude-cho`. Each has its own login,
    history and settings, and starts in your directory, `/workspace/authors/<you>`, on your branch.
    For a plain terminal with the same environment, use `shell-rah` or `shell-cho`.
-3. Once only: set your git name and e-mail in your directory, and put your model endpoint and API
-   key in `/workspace/authors/<you>/.env`. That file is ignored by git and says what to fill in.
+3. Once only: set your git name and e-mail in your directory, and put your Anthropic API key in
+   `/workspace/authors/<you>/.env` (the line `ANTHROPIC_API_KEY=`). That file is ignored by git.
 
 ## Everyday work
 
@@ -63,11 +66,16 @@ cd "$ROBODOJO_ROOT"                       # /workspace/authors/<you>/RoboDojo
 # is everything in place?
 bash scripts/robodojo.sh doctor --policy-dir XPolicyLab/policy/demo_policy --policy-env policy
 
-# one simulated episode with the do-nothing policy (about 3 minutes)
+# one simulated episode with the do-nothing policy (about 5 minutes on the current pod)
 bash scripts/robodojo.sh eval --policy-dir XPolicyLab/policy/demo_policy \
     --task stack_bowls --ckpt demo --policy-env policy --eval-num 1 --action-type joint
 
-# the LLM agent, one episode of one task (needs your endpoint and API key, hence with-keys)
+# the LLM agent without a key or a model, against a local stand-in for the Claude API (free)
+python "$RTAR_AUTHOR_DIR/tools/test_claude_client.py"
+"$RTAR_AUTHOR_DIR/tools/agent_offline_run.sh"
+
+# the LLM agent on Claude Sonnet 5.6, one episode of one task (needs your API key, hence
+# with-keys, and costs money: POD_STATUS.md, "The model")
 cd "$ROBODOJO_ROOT/XPolicyLab"
 EVAL_NUM=1 with-keys bash policy/GPT_6_Astra_Direct_EEF/eval.sh \
     RoboDojo general_pickup no-checkpoint arx_x5 joint 0 0 0 "$ROBODOJO_ROOT/XPolicyLab" RoboDojo
@@ -89,7 +97,8 @@ never affects the other author.
 
 A command that exits with code 0 has not necessarily run its episodes: an error inside policy or
 agent code is caught, and the episode is counted as failed. Look at the result file,
-`eval_result/.../_result.json`: an episode that crashed has an `"error"` entry.
+`eval_result/.../_result.json`: an episode that crashed has an `"error"` entry. The LLM agent
+reports its failures differently: see `POD_STATUS.md`, Known problems, 11.
 
 Sharing work between the two of you:
 
@@ -117,7 +126,8 @@ What follows for the paper:
   in the paper that the experiments ran on Isaac Sim 6.1 with this port, and give the commit.
 - The two cloth tasks (`fold_clothes`, `fold_clothes_random`) use a different cloth model, because
   Isaac Sim 6.1 removed the old one. The port's author calls it "not numerically equivalent".
-- So far one task, `stack_bowls`, has been run on our pod. The port's author reports a complete
+- So far two tasks have been run on our pod: `stack_bowls` with the demo policy, and
+  `general_pickup` with the LLM agent against a local stand-in for the model. The port's author reports a complete
   sweep of all 54 tasks with a do-nothing policy on other hardware.
 
 Details, what was checked on the pod, and how to return to Isaac Sim 5.1 are in

@@ -1,6 +1,11 @@
-# Packages the stock LLM-agent harness needs in the eval-client interpreter (your envs/RoboDojo).
+# Packages the LLM-agent harness needs in the eval-client interpreter (your envs/RoboDojo).
 # Same pins as RoboDojo/XPolicyLab/policy/GPT_6_Astra_Direct_EEF/install.sh, whose client refuses
-# to start with any other version. /workspace/setup/add_author.sh installs this file into each
-# author's overlay env; after editing it, re-run:  bash /workspace/setup/add_author.sh <you>
+# to start with any other version. /workspace/setup/add_author.sh installs this file into the
+# overlay env of a new author. After editing it, install it yourself inside shell-<you>:
+#   pip install -r "$RTAR_AUTHOR_DIR/tools/requirements-agent.txt"
+# Do not run add_author.sh again for that: without the options of its first run it sets your
+# Claude configuration directory and SSH key back to its defaults. The anthropic package has
+# about 7,500 files, and on the network volume its installation takes about six minutes.
 openai==3.8.0
 pillow==12.3.0
+anthropic==2.24.0

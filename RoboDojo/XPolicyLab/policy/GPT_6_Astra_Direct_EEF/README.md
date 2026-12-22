@@ -6,6 +6,59 @@ Evaluation-only, RGB-only GPT-6 Astra agent. The model (`L4_INSPECT_PLANNER=astr
 
 Shared conventions — argument meanings, checkpoint naming, split-machine deployment, `EVAL_ENV_TYPE` — are documented in the [XPolicyLab README](../../README.md). Official results: [RoboDojo LeaderBoard](https://robodojo-benchmark.com/LeaderBoard).
 
+## In this repository: Claude Sonnet 5.6 and Fable 5.2
+
+This copy of the adapter belongs to a project that runs the agent on Claude models, and it differs
+from upstream in one respect: the default planner is `sonnet` (model id `claude-sonnet-5-6`; `fable` is `claude-fable-5-2`), which
+calls the Claude Messages API through the official Anthropic Python SDK (`anthropic==2.24.0`). The
+key is read from `ANTHROPIC_API_KEY`. The upstream planners `astra` and `gpt55` are unchanged and
+are selected with `L4_INSPECT_PLANNER`; the text below this section describes them.
+
+The Claude side is `inspect/claude_messages.py` (rendering the conversation, the request, the
+streamed call) and a few places in `inspect/policy.py` (the planner entry, `_claude_complete`,
+`_claude_failure`, the refusal check in `act`).
+
+What a call sends, and the variable that changes it:
+
+| Variable | Default | Role |
+| --- | --- | --- |
+| `L4_INSPECT_REASONING_EFFORT` | `medium` (set in `eval.sh`) | `output_config.effort`: `low`, `medium`, `high`, `xhigh` or `max`. Sonnet 5.6's own default is `medium`, Fable 5.2's is `high`. Thinking is always on with this model |
+| `L4_INSPECT_KEEP_ALL_IMAGES` | `1` for this planner | `0` is refused: see the rule below |
+| `L4_INSPECT_PROMPT_CACHE` | `5m` | prompt caching and its lifetime: `5m`, `1h` or `off` |
+| `L4_INSPECT_MAX_OUTPUT_TOKENS` | `32000` | `max_tokens`; thinking and the tool call share it |
+| `L4_INSPECT_TIMEOUT_S` | `300` | the longest wait for the next byte of the streamed answer, not a limit on the whole call |
+| `L4_INSPECT_THINKING_DISPLAY` | unset (`omitted`) | `summarized` puts a summary of the thinking into the transcript |
+| `L4_INSPECT_SPEED` | unset (`standard`) | `fast` asks for fast mode, at a higher price; refused for Sonnet 5.6, which has none |
+| `L4_INSPECT_HARD_TIMEOUT_S` | `0` | above zero is refused: the worker process it uses speaks only the OpenAI surfaces |
+| `L4_INSPECT_BASE_URL`, `L4_INSPECT_API_KEY_ENV`, `L4_INSPECT_MODEL` | `https://api.anthropic.com`, `ANTHROPIC_API_KEY`, `claude-sonnet-5-6` (`claude-fable-5-2` with `L4_INSPECT_PLANNER=fable`) | endpoint, the variable (or comma-separated variables) holding the key, model id |
+
+Fixed: one tool call per reply, no fallback model, no retries inside the SDK (the agent's own loop
+retries, and `latency_s` in the transcript includes its retries). Every transcript records these
+settings under `policy_config.policy_config.request`.
+
+**The rule every change to the agent has to keep.** Claude ties each block of its thinking to
+everything that was sent before it. A request in which an earlier turn differs from what was sent
+before is rejected with HTTP 400, and sending it again does not help. The conversation may only
+grow at its end. That is why every camera image stays in it, and why a method that shortens or
+rewrites the history has to drop the thinking blocks as well (the Claude documentation,
+"Preserved thinking").
+
+Each model call in the transcript carries `latency_s`, the API's `usage` (`input_tokens` are the
+tokens that were not read from the cache; `cache_read_input_tokens` and
+`cache_creation_input_tokens` are the rest) and `response.timing`: the clock time at the start of
+the call, the time to the first event of the stream, the size of the request in bytes, and the
+start and end of each content block (thinking, then the tool call).
+
+Checks that cost nothing, from the repository root, inside the eval-client environment:
+
+```bash
+python tools/test_claude_client.py     # the client and the agent's loop against a local stand-in
+tools/agent_offline_run.sh             # one episode in the simulator against the same stand-in
+```
+
+The stand-in (`tools/fake_claude_api.py`) answers with a script and rejects what the API would
+reject, the edited history above all. It cannot say what the model does or how long it takes.
+
 ## Installation
 
 The policy server loads no weights. It borrows a Python that can import XPolicyLab (`uv` resolves `policy_uv_env_path` in `deploy.yml`, default `../Pi_05/openpi`). The eval client is where the LLM runs, and that interpreter needs `openai==3.8.0` and `pillow==12.3.0`:
@@ -15,7 +68,8 @@ bash policy/GPT_6_Astra_Direct_EEF/install.sh \
   /path/to/RoboDojo-eval/.venv/bin/python
 ```
 
-Set `ARK_API_KEY` before evaluating. `ARK_API_KEY_BACKUP` is optional.
+Set `ANTHROPIC_API_KEY` before evaluating with the default planner. The upstream planners read
+`ARK_API_KEY`; `ARK_API_KEY_BACKUP` is optional.
 
 ## Data Processing
 
@@ -27,7 +81,7 @@ Unsupported. `train.sh` is omitted. There is no checkpoint directory and no trai
 
 ## Evaluation
 
-Layout-range entry, same arguments as the original EEF adapter. There is no separate policy GPU: the simulator uses `env_gpu`, and the only inference is the API call. Default task is `arrange_largest_number`. Default planner hard timeout is 90 seconds.
+Layout-range entry, same arguments as the original EEF adapter. There is no separate policy GPU: the simulator uses `env_gpu`, and the only inference is the API call. Default task is `arrange_largest_number`. For the OpenAI planners the default hard timeout is 90 seconds; a Claude planner (the default) has none and reads `ANTHROPIC_API_KEY`.
 
 ```bash
 export ARK_API_KEY=...
@@ -76,7 +130,7 @@ Planner overrides (environment):
 
 | Variable | Default | Role |
 | --- | --- | --- |
-| `L4_INSPECT_PLANNER` | `astra` | `astra` → `gpt-6-astra`; `gpt55` → `gpt-5.5-2026-04-24` |
+| `L4_INSPECT_PLANNER` | `sonnet` | `sonnet` → `claude-sonnet-5-6` (this repository's default); `fable` → `claude-fable-5-2`; `astra` → `gpt-6-astra`; `gpt55` → `gpt-5.5-2026-04-24` |
 | `L4_INSPECT_MODEL` | planner default | override the model id |
 | `L4_INSPECT_MAX_LLM_CALLS` | `100` | per-episode call budget |
 | `L4_INSPECT_DEPTH` | `off` | must stay `off` or unset |

@@ -28,6 +28,7 @@ from XPolicyLab.utils.openai_responses import (
     session_headers,
 )
 
+from . import claude_messages
 from .prior_attempt import load_prior_messages
 from .recipes import task_recipe
 from .trace import source_revision
@@ -139,11 +140,18 @@ class Planner:
 #: with a reasoning_effort there, unlike astra -- but running the two
 #: conditions on different surfaces would make the comparison about the
 #: surface as much as the model.
+#:
+#: ``sonnet`` and ``fable`` are this project's additions: Claude Sonnet 5.6, the
+#: default, and Claude Fable 5.2, both on the Claude Messages API through
+#: ``claude_messages``. They have no API version of their own to name; the SDK
+#: pins one.
 PLANNERS: dict[str, Planner] = {
     "astra": Planner("gpt-6-astra", "responses", "2024-03-01-preview"),
     "gpt55": Planner("gpt-5.5-2026-04-24", "responses", "2024-03-01-preview"),
+    "sonnet": Planner("claude-sonnet-5-6", "anthropic", ""),
+    "fable": Planner("claude-fable-5-2", "anthropic", ""),
 }
-DEFAULT_PLANNER = "astra"
+DEFAULT_PLANNER = "sonnet"
 
 _DEFAULT_ENDPOINT = "https://aidp.bytedance.net/api/modelhub/online/v2/crawl"
 #: Variables the run reads keys from, in the order it reaches for them.
@@ -226,10 +234,10 @@ def validate_rgb_only_depth(env: Mapping[str, str]) -> None:
 
 
 def planner_name(env: Mapping[str, str]) -> str:
-    """Which planner this run names, defaulting to the one it always was.
+    """Which planner this run names.
 
-    Unset means ``astra``, so every run recorded before there was a choice is
-    still correctly described by its own trace.
+    Unset means ``sonnet`` in this project. Upstream's default was ``astra``;
+    no run of this checkout was recorded under it.
     """
     name = _optional_str(env, "L4_INSPECT_PLANNER", DEFAULT_PLANNER).strip()
     if name not in PLANNERS:
@@ -258,21 +266,83 @@ def client_config_from_env(env: Mapping[str, str]) -> dict[str, Any]:
             "L4_INSPECT_HARD_TIMEOUT_S must be finite and nonnegative; "
             "use 0 to disable it."
         )
+    api_style = _optional_str(env, "L4_INSPECT_API_STYLE", planner.api_style).lower()
+    reasoning_effort = _optional_str(
+        env, "L4_INSPECT_REASONING_EFFORT", _DEFAULT_REASONING_EFFORT
+    )
+    # The Messages API has its own endpoint, key and pace, so those three
+    # default by surface. A value set in the environment still wins.
+    claude = api_style == "anthropic"
+    model = _optional_str(env, "L4_INSPECT_MODEL", planner.model)
     return {
         "planner": planner_name(env),
-        "model": _optional_str(env, "L4_INSPECT_MODEL", planner.model),
-        "azure_endpoint": _optional_str(env, "L4_INSPECT_BASE_URL", _DEFAULT_ENDPOINT),
+        "model": model,
+        "azure_endpoint": _optional_str(
+            env,
+            "L4_INSPECT_BASE_URL",
+            claude_messages.DEFAULT_BASE_URL if claude else _DEFAULT_ENDPOINT,
+        ),
         "api_version": _optional_str(env, "L4_INSPECT_API_VERSION", planner.api_version),
-        "api_key_env": _optional_str(env, "L4_INSPECT_API_KEY_ENV", _DEFAULT_KEY_ENV),
-        "timeout_s": _optional_float(env, "L4_INSPECT_TIMEOUT_S", _DEFAULT_TIMEOUT_S),
+        "api_key_env": _optional_str(
+            env,
+            "L4_INSPECT_API_KEY_ENV",
+            claude_messages.DEFAULT_KEY_ENV if claude else _DEFAULT_KEY_ENV,
+        ),
+        "timeout_s": _optional_float(
+            env,
+            "L4_INSPECT_TIMEOUT_S",
+            claude_messages.DEFAULT_TIMEOUT_S if claude else _DEFAULT_TIMEOUT_S,
+        ),
         "hard_timeout_s": hard_timeout_s,
-        "api_style": _optional_str(
-            env, "L4_INSPECT_API_STYLE", planner.api_style
-        ).lower(),
-        "reasoning_effort": _optional_str(
-            env, "L4_INSPECT_REASONING_EFFORT", _DEFAULT_REASONING_EFFORT
+        "api_style": api_style,
+        "reasoning_effort": reasoning_effort,
+        "request_settings": (
+            _claude_request_settings(env, reasoning_effort, hard_timeout_s, model)
+            if claude
+            else None
         ),
     }
+
+
+def _claude_request_settings(
+    env: Mapping[str, str],
+    reasoning_effort: str,
+    hard_timeout_s: float,
+    model: str = "",
+) -> claude_messages.RequestSettings:
+    """What a Claude run sends, refused here if the API would refuse it later.
+
+    Each of these would otherwise surface as an HTTP 400 after the simulator
+    has started, and the two about history only at the third observation,
+    after two paid calls.
+    """
+    if not _optional_bool(env, "L4_INSPECT_KEEP_ALL_IMAGES", True):
+        raise InfrastructureFailure(
+            "L4_INSPECT_KEEP_ALL_IMAGES=0 rewrites earlier turns of the "
+            "conversation, and Claude rejects a request whose earlier turns "
+            "changed after it thought about them. Leave it unset, or set it to "
+            "1, for a planner on the Messages API."
+        )
+    if hard_timeout_s > 0:
+        raise InfrastructureFailure(
+            "L4_INSPECT_HARD_TIMEOUT_S runs each call in a worker that speaks "
+            "only the OpenAI surfaces; set it to 0 for a planner on the "
+            "Messages API."
+        )
+    try:
+        settings = claude_messages.settings_from_env(env, effort=reasoning_effort)
+    except ValueError as error:
+        raise InfrastructureFailure(str(error)) from None
+    if settings.speed == "fast" and model not in _FAST_MODE_MODELS:
+        raise InfrastructureFailure(
+            f"L4_INSPECT_SPEED=fast: {model or 'this model'} has no fast mode on the "
+            f"Claude API ({', '.join(sorted(_FAST_MODE_MODELS))} have one)."
+        )
+    return settings
+
+
+#: Models the Claude API serves in fast mode without a beta header.
+_FAST_MODE_MODELS = frozenset({"claude-fable-5-2", "claude-mythos-5-2", "claude-opus-5-5"})
 
 
 def api_key_pool(env: Mapping[str, str], names: str) -> list[tuple[str, str]]:
@@ -413,6 +483,65 @@ def classify_openai_error(error: Exception) -> CapabilityFailure | Infrastructur
     return InfrastructureFailure(str(error), retryable=False)
 
 
+def _claude_failure(error: Exception, said: str) -> InfrastructureFailure:
+    """Classify a failed Messages call.
+
+    Apart from ``classify_openai_error`` because two of its rules do not hold
+    here. A refusal from Claude is an answer with HTTP 200, never an error, so
+    nothing is read out of an error's wording. And the API's own sentence is
+    kept, with any key cut out by the caller: it names the field that was
+    wrong, which the status and the error type alone do not.
+    """
+    status = getattr(error, "status_code", None)
+    # The transcript blanks any text that mentions a key, and the API's
+    # sentence for a rejected key does ("invalid x-api-key"). Leave such a
+    # sentence out, so that the status and error type stay readable there.
+    names_a_key = any(
+        token in said.lower() for token in ("api-key", "api_key", "authorization", "bearer ")
+    )
+    detail = _provider_error_suffix(error) + (f": {said}" if said and not names_a_key else "")
+    if status is None:
+        name = type(error).__name__
+        lost = any(
+            token in name.lower()
+            for token in ("timeout", "connection", "protocol", "network")
+        ) or (
+            # The SDK could not parse the tool input the model streamed, and
+            # says to ask again. A new call samples a new answer.
+            isinstance(error, ValueError) and "tool parameter JSON" in str(error)
+        )
+        return InfrastructureFailure(f"{name}: {error}", retryable=lost)
+    if status == 200:
+        # An error event inside an answer that had begun to stream. The answer
+        # is gone either way; whether to ask again follows the error's type.
+        body = getattr(error, "body", None)
+        kind = body.get("error", {}).get("type") if isinstance(body, dict) else None
+        return InfrastructureFailure(
+            f"error inside the stream{detail}",
+            retryable=kind in {"overloaded_error", "api_error", "timeout_error"},
+        )
+    if status in {401, 403}:
+        return InfrastructureFailure(
+            f"HTTP {status} client error{detail}",
+            retryable=False,
+            status=status,
+            key_unusable=True,
+        )
+    if 400 <= status < 500 and status not in {408, 429}:
+        return InfrastructureFailure(
+            f"HTTP {status} client error{detail}", retryable=False, status=status
+        )
+    wrapped = _infrastructure_failure(f"HTTP {status}{detail}", status=status)
+    headers = getattr(getattr(error, "response", None), "headers", None)
+    retry_after = headers.get("retry-after") if headers is not None else None
+    if retry_after is not None:
+        try:
+            wrapped.retry_after_s = float(retry_after)
+        except (TypeError, ValueError):
+            pass
+    return wrapped
+
+
 def _validate_completion_shape(response: dict[str, Any]) -> None:
     choices = response.get("choices")
     if not isinstance(choices, list) or not choices:
@@ -448,6 +577,7 @@ class AzureAgentClient:
         session_id: str | None = None,
         api_style: str = _DEFAULT_API_STYLE,
         reasoning_effort: str = _DEFAULT_REASONING_EFFORT,
+        request_settings: claude_messages.RequestSettings | None = None,
     ) -> None:
         self.model = model
         self.azure_endpoint = azure_endpoint
@@ -473,6 +603,12 @@ class AzureAgentClient:
         # Reasoning items carry resource-bound encrypted state, so they live
         # here rather than in the agent's chat message list.
         self.reasoning_store = ReasoningReplayStore()
+        # The Messages surface: what it sends besides the conversation, the
+        # assistant turns as the API returned them, and one SDK client per key,
+        # built once.
+        self.request_settings = request_settings
+        self.turn_store = claude_messages.AssistantTurnStore()
+        self._claude_clients: dict[str, Any] = {}
 
     @property
     def api_key(self) -> str:
@@ -606,6 +742,7 @@ class AzureAgentClient:
             session_id=session_id,
             api_style=api_style,
             reasoning_effort=str(config["reasoning_effort"]),
+            request_settings=config["request_settings"],
         )
 
     def complete(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]]) -> dict[str, Any]:
@@ -755,9 +892,70 @@ class AzureAgentClient:
             request["extra_headers"] = session_headers(self.session_id)
         return request
 
+    def uses_messages_api(self) -> bool:
+        return self.api_style == "anthropic"
+
+    def _claude_client(self) -> Any:
+        """The SDK client for the key in use, built at first need and kept."""
+        client = self._claude_clients.get(self.api_key_env)
+        if client is None:
+            try:
+                client = claude_messages.make_client(
+                    api_key=self.api_key,
+                    base_url=self.azure_endpoint,
+                    timeout_s=self.timeout_s,
+                )
+            except ImportError:
+                raise InfrastructureFailure("anthropic package is not installed") from None
+            except Exception:
+                raise InfrastructureFailure("failed to construct Anthropic client") from None
+            self._claude_clients[self.api_key_env] = client
+        return client
+
+    def warm_up(self) -> None:
+        """Import the SDK and build its client before the first timed call.
+
+        The import reads about four thousand module files. From a network
+        volume that took a minute, which was counted as latency of the
+        episode's first model call when it happened there.
+        """
+        if self.uses_messages_api():
+            self._claude_client()
+
+    def _claude_complete(
+        self, messages: list[dict[str, Any]], tools: list[dict[str, Any]]
+    ) -> dict[str, Any]:
+        settings = self.request_settings or claude_messages.RequestSettings(
+            effort=self.reasoning_effort
+        )
+        client = self._claude_client()
+        try:
+            request = claude_messages.build_request(
+                model=self.model,
+                messages=messages,
+                tools=tools,
+                settings=settings,
+                turns=self.turn_store,
+            )
+        except ValueError as error:
+            raise InfrastructureFailure(
+                f"cannot render the conversation for the Messages API: {error}"
+            ) from None
+        try:
+            # The reply is appended where the conversation now ends, which is
+            # how a reply without a tool call is found again.
+            return claude_messages.complete(
+                client, request, turns=self.turn_store, position=len(messages)
+            )
+        except Exception as error:
+            said = claude_messages.error_message(error, [key for _, key in self._keys])
+            raise _claude_failure(error, said) from None
+
     def _azure_complete(
         self, messages: list[dict[str, Any]], tools: list[dict[str, Any]]
     ) -> dict[str, Any]:
+        if self.uses_messages_api():
+            return self._claude_complete(messages, tools)
         if self.uses_responses_api():
             return self._responses_complete(messages, tools)
         try:
@@ -1108,6 +1306,7 @@ class JointAgentPolicy:
                 self._env,
                 session_id=uuid.uuid4().hex if self._keep_all_images else None,
             )
+            self._client.warm_up()
         self.reset()
 
     def _build_tools(self, action_spec: RoboDojoActionSpec) -> list[dict[str, Any]]:
@@ -1128,6 +1327,7 @@ class JointAgentPolicy:
             self._session_id = None
         if azure is not None:
             azure.reasoning_store.clear()
+            azure.turn_store.clear()
         self._messages = [
             {
                 "role": "system",
@@ -1207,6 +1407,14 @@ class JointAgentPolicy:
                 repair_attempt=repair_attempts,
                 latency_s=latency_s,
             )
+            refusal = response.get("refusal")
+            if isinstance(refusal, Mapping):
+                # Claude declines with an ordinary answer, so the call is in
+                # the transcript, with what it cost, before the episode ends.
+                turn_record["validation_error"] = "model refused the request"
+                raise CapabilityFailure(
+                    f"model refusal: category={refusal.get('category')}"
+                )
             message = response["choices"][0]["message"]
             tool_calls = message.get("tool_calls") or []
             content = message.get("content")
@@ -1386,6 +1594,17 @@ class JointAgentPolicy:
                 "api_style": client["api_style"],
                 "reasoning_effort": _optional_str(
                     self._env, "L4_INSPECT_REASONING_EFFORT", _DEFAULT_REASONING_EFFORT
+                ),
+                # Set on the Messages surface only: what each call sent besides
+                # the conversation, which is part of what a latency means.
+                "request": (
+                    {
+                        **client["request_settings"].as_record(),
+                        "timeout_s": client["timeout_s"],
+                        "sdk": claude_messages.sdk_version(),
+                    }
+                    if client["request_settings"] is not None
+                    else None
                 ),
             },
         }

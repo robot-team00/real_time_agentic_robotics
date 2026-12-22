@@ -17,11 +17,9 @@ if [[ ! -x "${python_bin}" ]]; then
     python_bin="$(command -v "${python_bin}")"
 fi
 
-if command -v uv >/dev/null 2>&1; then
-  uv pip install --python "${python_bin}" "openai==3.8.0" "pillow==12.3.0"
-else
-  "${python_bin}" -m pip install "openai==3.8.0" "pillow==12.3.0"
-fi
+# pip, not uv: on an environment layered over a shared one, uv ignores the shared
+# packages and installs second copies of their dependencies in other versions.
+"${python_bin}" -m pip install "openai==3.8.0" "pillow==12.3.0" "anthropic==2.24.0"
 
-echo "[INSTALL] GPT_6_Astra_Direct_EEF uses openai==3.8.0 and pillow==12.3.0 in the eval client."
-echo "[INSTALL] Set ARK_API_KEY before evaluating. L4_INSPECT_PLANNER defaults to astra (gpt-6-astra)."
+echo "[INSTALL] GPT_6_Astra_Direct_EEF uses openai==3.8.0, pillow==12.3.0 and anthropic==2.24.0 in the eval client."
+echo "[INSTALL] Set ANTHROPIC_API_KEY before evaluating. L4_INSPECT_PLANNER defaults to sonnet (claude-sonnet-5-6); fable is claude-fable-5-2."
