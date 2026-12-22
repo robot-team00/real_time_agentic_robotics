@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import time
 from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
@@ -592,7 +593,11 @@ def eval_one_episode(
         )
         while not TASK_ENV.is_episode_end():
             observation_frame_start = video_frame_counts(TASK_ENV)
+            # Wall-clock times of the turn's three parts, for the latency accounting.
+            turn_started_unix_s = time.time()
+            turn_clock = time.monotonic()
             observation = _observation(TASK_ENV, policy_step)
+            observe_s = time.monotonic() - turn_clock
             observation_frame_end = video_frame_counts(TASK_ENV)
             instruction = observation.instruction
             if policy_step == 0:
@@ -615,6 +620,7 @@ def eval_one_episode(
                     include_frame=True,
                 ),
             }
+            act_clock = time.monotonic()
             try:
                 chunk = policy.act(observation)
             except (Exception, InfrastructureFailure) as error:
@@ -634,6 +640,7 @@ def eval_one_episode(
                     }
                 )
                 raise
+            act_s = time.monotonic() - act_clock
             policy_step += 1
             calls = (
                 policy.transcript()[transcript_before:]
@@ -644,6 +651,7 @@ def eval_one_episode(
             env_step_start = env_step(TASK_ENV)
             played = 0
             episode_end_mid_chunk = False
+            execute_clock = time.monotonic()
             for action in chunk.actions:
                 TASK_ENV.take_action(dict(action.data))
                 played += 1
@@ -664,6 +672,7 @@ def eval_one_episode(
                 if TASK_ENV.is_episode_end():
                     episode_end_mid_chunk = played < len(chunk.actions)
                     break
+            execute_s = time.monotonic() - execute_clock
             policy.confirm_executed(played)
             execution_frame_end = video_frame_counts(TASK_ENV)
             decision = dict(chunk.meta.get("trace") or {})
@@ -673,6 +682,12 @@ def eval_one_episode(
                     "observation": observation_record,
                     "llm_calls": calls,
                     "decision": decision,
+                    "timing": {
+                        "started_unix_s": turn_started_unix_s,
+                        "observe_s": observe_s,
+                        "act_s": act_s,
+                        "execute_s": execute_s,
+                    },
                     "execution": {
                         "env_step_start": env_step_start,
                         "env_step_end": env_step(TASK_ENV),

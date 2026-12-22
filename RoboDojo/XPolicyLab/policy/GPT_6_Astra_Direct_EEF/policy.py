@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import time
 from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
@@ -14,7 +15,9 @@ from XPolicyLab.policy.GPT_6_Astra_Direct_EEF.inspect.policy import (
     JointAgentPolicy,
     MotionOutcome,
     RoboDojoActionSpec,
+    _optional_bool,
     _optional_float,
+    _optional_int,
 )
 from XPolicyLab.policy.GPT_6_Astra_Direct_EEF.inspect.trace import named_state, source_revision
 from XPolicyLab.policy.GPT_6_Astra_Direct_EEF.inspect.types import (
@@ -25,7 +28,7 @@ from XPolicyLab.policy.GPT_6_Astra_Direct_EEF.inspect.types import (
     Observation,
 )
 
-from . import pose
+from . import pose, realtime
 
 Planner = Callable[..., Mapping[str, Any]]
 
@@ -67,8 +70,17 @@ class EefAgentPolicy(JointAgentPolicy):
 
     motion_tool_name = "move_eef"
 
-    def __init__(self, *, planner: Planner, **kwargs: Any) -> None:
+    def __init__(
+        self,
+        *,
+        planner: Planner,
+        finger_opening: Callable[[str], float | None] | None = None,
+        **kwargs: Any,
+    ) -> None:
         self._planner = planner
+        # Proprioception for the local grasp skill: how far apart the fingers of
+        # one arm really are, in metres. None when the caller has no robot.
+        self._finger_opening = finger_opening
         # The tool description quotes the playout cap, so the limits have to be
         # known before the base constructor builds the tools.
         env = kwargs.get("env") or {}
@@ -78,6 +90,18 @@ class EefAgentPolicy(JointAgentPolicy):
         self._gripper_dwell_step = _optional_float(
             env, "L4_INSPECT_EEF_GRIPPER_DWELL_STEP", _DEFAULT_GRIPPER_DWELL_STEP
         )
+        # Real-time variants (realtime.py). All are off by default, and with all
+        # of them off the tools and the system message are the stock ones.
+        self._rt = realtime.Settings(
+            waypoints=_optional_int(env, "L4_INSPECT_RT_WAYPOINTS", 0),
+            note=_optional_bool(env, "L4_INSPECT_RT_NOTE", True),
+            predict=_optional_bool(env, "L4_INSPECT_RT_PREDICT", False),
+            skills=_optional_bool(env, "L4_INSPECT_RT_SKILLS", False),
+            guard_mm=_optional_float(env, "L4_INSPECT_RT_GUARD_MM", 25.0),
+        )
+        problem = self._rt.problem()
+        if problem:
+            raise InfrastructureFailure(problem)
         for key, value in (
             ("L4_INSPECT_EEF_MAX_DURATION_S", self._max_duration_s),
             ("L4_INSPECT_EEF_GRIPPER_DWELL_STEP", self._gripper_dwell_step),
@@ -106,6 +130,14 @@ class EefAgentPolicy(JointAgentPolicy):
     def reset(self) -> None:
         self._last_targets: dict[str, np.ndarray] = {}
         self._gripper_goals: dict[str, float] = {}
+        # Motions accepted from the model that are still to be played without
+        # asking it again, and what to tell it about them at the next call.
+        self._queue: list[dict[str, Any]] = []
+        self._queue_total = 0
+        self._queue_source = ""
+        self._local_report: list[str] = []
+        self._reported = ""
+        self._planner_s = 0.0
         super().reset()
 
     # ------------------------------------------------------------------ #
@@ -158,7 +190,7 @@ class EefAgentPolicy(JointAgentPolicy):
                 "required": ["targets", "note"],
             },
         )
-        return [move, *terminal_tools]
+        return realtime.tools(self._rt, move, terminal_tools, _function)
 
     def _system_message(self) -> str:
         return (
@@ -179,6 +211,7 @@ class EefAgentPolicy(JointAgentPolicy):
             "motion spends env steps in proportion to how far it travels, so a "
             "small correction is cheap and a long reach is not."
             f"\n\nEmbodiment notes:\n{self.action_spec.docs.strip()}"
+            + realtime.system_text(self._rt)
         )
 
     # ------------------------------------------------------------------ #
@@ -229,6 +262,14 @@ class EefAgentPolicy(JointAgentPolicy):
         arrival = self._arrival_text(observation)
         if arrival:
             message["content"][0]["text"] += "\n" + arrival
+        if self._local_report:
+            report, self._local_report = self._local_report, []
+            message["content"][0]["text"] += (
+                "\nExecuted without consulting you since your last call: "
+                + " ".join(report)
+            )
+            # Kept for the trace: the transcript holds no observation text.
+            self._reported = " ".join(report)
         return message
 
     def _arrival_text(self, observation: Observation) -> str:
@@ -289,13 +330,177 @@ class EefAgentPolicy(JointAgentPolicy):
     # Motion
     # ------------------------------------------------------------------ #
 
+    def _is_motion_tool(self, name: str) -> bool:
+        return name == self.motion_tool_name or (
+            self._rt.skills and name in realtime.SKILL_NAMES
+        )
+
+    def act(self, observation: Observation) -> ActionChunk:
+        """Play queued motions first; ask the model only when none is left."""
+        chunk = self._next_queued_chunk(observation)
+        if chunk is not None:
+            return chunk
+        self._reported = ""
+        chunk = super().act(observation)
+        if self._reported and isinstance(chunk.meta.get("trace"), dict):
+            chunk.meta["trace"]["local_report"] = self._reported
+        return chunk
+
+    def _next_queued_chunk(self, observation: Observation) -> ActionChunk | None:
+        if not self._queue:
+            return None
+        stop = self._queue_guard(observation)
+        while self._queue and stop is None:
+            item = self._queue[0]
+            index = self._queue_total - len(self._queue) + 1
+            if item.get("require") == "held":
+                # The gripper reading is the command after RoboDojo's clamp, and
+                # reads 0.00 for an empty hand and for a thin object alike. Only
+                # the fingers' own position can show an empty hand, so without
+                # it the lift is always played and the model judges from the
+                # images.
+                arm = str(item["arm"])
+                opening = self._finger_opening(arm) if self._finger_opening else None
+                item.pop("require")
+                if opening is not None:
+                    self._local_report.append(
+                        f"after closing, the {arm} fingers are {opening * 1000:.1f} mm apart;"
+                    )
+                    if opening < realtime.EMPTY_FINGER_OPENING_M:
+                        stop = f"the {arm} jaws closed completely, so nothing is held"
+                        break
+            outcome = self._single_motion({"targets": item["targets"]}, observation)
+            if outcome.chunk is not None:
+                self._queue.pop(0)
+                trace = outcome.chunk.meta["trace"]
+                trace["local"] = True
+                trace["source"] = self._queue_source
+                trace["sequence_index"] = index
+                trace["sequence_total"] = self._queue_total
+                trace["label"] = item.get("label")
+                self._local_report.append(
+                    f"step {index} of {self._queue_total}"
+                    f" ({item.get('label') or 'waypoint'}) played;"
+                )
+                if not self._queue:
+                    self._local_report.append("the sequence is complete.")
+                return outcome.chunk
+            # Another pose can cure a planner refusal, and nothing else.
+            item.setdefault("refusal", outcome.tool_result)
+            item.setdefault("first_label", item.get("label") or "waypoint")
+            fallbacks = item.get("fallbacks") or []
+            if fallbacks and not outcome.repairable:
+                item["targets"] = fallbacks.pop(0)
+                item["label"] = f"{item['first_label']}, alternative pose"
+                continue
+            stop = (
+                f"step {index} of {self._queue_total}"
+                f" ({item['first_label']}) was refused: {item['refusal']}"
+            )
+        dropped = len(self._queue)
+        self._queue = []
+        self._local_report.append(
+            f"the sequence stopped because {stop}; its last {dropped} step(s) were not executed."
+        )
+        return None
+
+    def _queue_guard(self, observation: Observation) -> str | None:
+        """Stop a sequence whose last step did not land where it was sent."""
+        for arm, target in sorted(self._last_targets.items()):
+            measured = self._measured_pose(observation, arm)
+            if measured is None:
+                continue
+            reached = pose.pose_to_values(measured)
+            wanted = pose.pose_to_values(target)
+            miss = [reached[axis] - wanted[axis] for axis in pose.POSITION_AXES]
+            # Stopping short from above is contact with the table or the object,
+            # which a descent is meant to end in: the notes tell the model that
+            # naming a lower z is safe. Only a sideways miss, or ending below
+            # the target, says the motion went wrong.
+            miss[2] = min(miss[2], 0.0)
+            offset_mm = 1000.0 * float(np.linalg.norm(miss))
+            if offset_mm > self._rt.guard_mm:
+                return (
+                    f"the {arm} grasp point ended {offset_mm:.0f} mm from the step before"
+                )
+        return None
+
     def _handle_motion(
         self,
         name: str,
         arguments: Mapping[str, Any],
         observation: Observation,
     ) -> MotionOutcome:
-        del name
+        if name in realtime.SKILL_NAMES and self._rt.skills:
+            steps, error = realtime.expand_skill(
+                name, arguments, self._measured_values(observation, str(arguments.get("arm")))
+            )
+            if error:
+                return self._repair(error)
+            for step in steps:
+                for targets in (step["targets"], *(step.get("fallbacks") or [])):
+                    _, error = self._parse_targets(targets)
+                    if error:
+                        return self._repair(f"{name} ({step['label']}): {error}")
+            return self._start_sequence(steps, observation, source=name)
+        if self._rt.waypoints and "waypoints" in arguments:
+            raw = arguments.get("waypoints")
+            if not isinstance(raw, list) or not raw:
+                return self._repair("move_eef.waypoints must be a non-empty list of dimension maps")
+            if len(raw) > self._rt.waypoints:
+                return self._repair(
+                    f"move_eef takes at most {self._rt.waypoints} waypoints per call, got {len(raw)}"
+                )
+            for index, entry in enumerate(raw, start=1):
+                _, error = self._parse_targets(entry)
+                if error:
+                    return self._repair(f"waypoint {index}: {error}")
+            steps = [{"targets": dict(entry), "label": "waypoint"} for entry in raw]
+            return self._start_sequence(steps, observation, source="waypoints")
+        return self._single_motion(arguments, observation)
+
+    def _start_sequence(
+        self,
+        steps: list[dict[str, Any]],
+        observation: Observation,
+        *,
+        source: str,
+    ) -> MotionOutcome:
+        """Plan and return the first step now, and queue the rest.
+
+        Every later step is planned from the pose the robot has actually
+        reached, at the next ``act``, so the sequence needs no model call and no
+        planning from a predicted start.
+        """
+        first, rest = steps[0], steps[1:]
+        outcome = self._single_motion({"targets": first["targets"]}, observation)
+        if outcome.chunk is None:
+            return outcome
+        self._queue = [dict(step) for step in rest]
+        self._queue_total = len(steps)
+        self._queue_source = source
+        self._local_report = []
+        trace = outcome.chunk.meta["trace"]
+        trace["source"] = source
+        trace["sequence_index"] = 1
+        trace["sequence_total"] = len(steps)
+        trace["label"] = first.get("label")
+        text = outcome.tool_result
+        if rest:
+            text = (
+                f"Accepted a sequence of {len(steps)} steps. Step 1: "
+                + text.removeprefix("Accepted: ")
+                + f" Steps 2 to {len(steps)} follow without consulting you, each planned "
+                "from the pose actually reached. The next observation reports where the "
+                "sequence ended and why."
+            )
+        return MotionOutcome(chunk=outcome.chunk, tool_result=text)
+
+    def _single_motion(
+        self,
+        arguments: Mapping[str, Any],
+        observation: Observation,
+    ) -> MotionOutcome:
         legacy = [key for key in _LEGACY_KEYS if key in arguments]
         if legacy:
             return self._repair(
@@ -410,6 +615,8 @@ class EefAgentPolicy(JointAgentPolicy):
                 for arm in sorted(by_arm)
             },
             "plan_status": "Success",
+            # Planner time since the last accepted motion, refused plans included.
+            "planner_s": self._take_planner_s(),
             "planned_waypoints": steps,
             "arm_waypoints": arm_steps,
             "gripper_waypoints": gripper_steps,
@@ -425,6 +632,10 @@ class EefAgentPolicy(JointAgentPolicy):
             ),
             tool_result=self._accepted_text(steps, gripper_steps, target_poses),
         )
+
+    def _take_planner_s(self) -> float:
+        spent, self._planner_s = self._planner_s, 0.0
+        return round(spent, 4)
 
     def _accepted_text(
         self,
@@ -480,7 +691,9 @@ class EefAgentPolicy(JointAgentPolicy):
     def _plan_arm(
         self, arm: str, target_pose: np.ndarray
     ) -> tuple[np.ndarray | None, MotionOutcome | None]:
+        started = time.monotonic()
         planned = self._planner(arm=arm, target_pose=target_pose)
+        self._planner_s += time.monotonic() - started
         if planned.get("status") != "Success" or planned.get("position") is None:
             status = str(planned.get("status", "Fail"))
             return None, MotionOutcome(
@@ -675,4 +888,5 @@ class EefAgentPolicy(JointAgentPolicy):
         config["policy_config"]["model_action_space"] = "eef"
         config["policy_config"]["max_duration_s"] = self._max_duration_s
         config["policy_config"]["gripper_dwell_step"] = self._gripper_dwell_step
+        config["policy_config"]["realtime"] = self._rt.as_record()
         return config

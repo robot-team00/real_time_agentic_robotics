@@ -133,6 +133,11 @@ Planner overrides (environment):
 | `L4_INSPECT_PLANNER` | `sonnet` | `sonnet` → `claude-sonnet-5-6` (this repository's default); `fable` → `claude-fable-5-2`; `astra` → `gpt-6-astra`; `gpt55` → `gpt-5.5-2026-04-24` |
 | `L4_INSPECT_MODEL` | planner default | override the model id |
 | `L4_INSPECT_MAX_LLM_CALLS` | `100` | per-episode call budget |
+| `L4_INSPECT_RT_WAYPOINTS` | `0` (off) | real-time variant (`realtime.py`): `move_eef` takes up to this many waypoints per call, played without a model call in between |
+| `L4_INSPECT_RT_NOTE` | `1` | `0` removes the `note` field from `move_eef` |
+| `L4_INSPECT_RT_PREDICT` | `0` | `1` adds the prediction paragraph to the system message and an `expect` field |
+| `L4_INSPECT_RT_SKILLS` | `0` | `1` adds the tools `grasp` and `place`, whose contact phase runs locally without a model call |
+| `L4_INSPECT_RT_GUARD_MM` | `25` | a local sequence stops when a step ends farther than this from its target |
 | `L4_INSPECT_DEPTH` | `off` | must stay `off` or unset |
 
 ## Notes

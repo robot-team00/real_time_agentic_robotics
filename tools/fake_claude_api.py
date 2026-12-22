@@ -48,12 +48,15 @@ EFFORT_LEVELS = ("low", "medium", "high", "xhigh", "max")
 #   overloaded    HTTP 529 before the stream starts
 #   stream-error  an error event inside a stream that has started
 #   cut-short     a stream that ends, without an error, before the answer is complete
+#   skills        with the tools grasp and place on offer: one grasp in the air (nothing is
+#                 held, so its lift is skipped), one place, then moves as in lift
 SCRIPTS = ("lift", "text-first", "truncate", "bad-move", "refuse", "overloaded", "stream-error",
-           "cut-short")
+           "cut-short", "skills")
 MIN_CACHEABLE_TOKENS = 512
 LOOKBACK_POSITIONS = 20
 CACHE_TTL_S = {"5m": 300.0, "1h": 3600.0}
 _HAND_HEIGHT = re.compile(r"^((?:left|right)_z)=(-?\d+(?:\.\d+)?)$", re.MULTILINE)
+_HAND_STATE = re.compile(r"^(right)_(x|y|z)=(-?\d+(?:\.\d+)?)$", re.MULTILINE)
 _JOINT_ANGLE = re.compile(r"^Joint state:\n(\w+)=(-?\d+(?:\.\d+)?)$", re.MULTILINE)
 
 
@@ -420,6 +423,10 @@ class FakeClaude:
     def _reply(self, request: dict[str, Any]) -> tuple[list[dict[str, Any]], str, dict | None]:
         messages = request["messages"]
         tools = {str(tool.get("name")) for tool in request.get("tools") or []}
+        schemas = {
+            str(tool.get("name")): (tool.get("input_schema") or {}).get("properties") or {}
+            for tool in request.get("tools") or []
+        }
         moved = sum(
             1
             for message in messages
@@ -470,11 +477,35 @@ class FakeClaude:
                 "targets": {"no_such_dimension": 0.0},
                 "note": "Scripted stand-in, no model: a move the agent refuses.",
             }
-        elif name in tools and found is not None and moved < self.moves:
+        elif self.script == "skills" and "grasp" in tools and moved < 2 and observed:
+            # A grasp 4 cm below the hand, in the air: the jaws close on nothing,
+            # so the agent has to skip the lift and say so. Then a place.
+            hand = {axis: float(value) for _, axis, value in _HAND_STATE.findall(observed)[-3:]}
+            name = "grasp" if moved == 0 else "place"
             arguments = {
-                "targets": {found[0]: round(float(found[1]) + step, 4)},
-                "note": "Scripted stand-in, no model: one small move.",
+                "arm": "right",
+                "x": round(hand["x"], 4),
+                "y": round(hand["y"], 4),
+                "z": round(hand["z"] - 0.04, 4),
+                "approach_m": 0.02,
             }
+        elif name in tools and found is not None and moved < self.moves:
+            properties = schemas.get(name, {})
+            value = float(found[1])
+            if "waypoints" in properties:
+                # Two waypoints in one call: the second is played without a request.
+                arguments = {
+                    "waypoints": [
+                        {found[0]: round(value + step, 4)},
+                        {found[0]: round(value + 2 * step, 4)},
+                    ]
+                }
+            else:
+                arguments = {"targets": {found[0]: round(value + step, 4)}}
+            if "note" in properties or not properties:
+                arguments["note"] = "Scripted stand-in, no model: one small move."
+            if "expect" in properties:
+                arguments["expect"] = "Scripted stand-in: the hand ends where it was sent."
         else:
             arguments = {
                 "reason": "Scripted stand-in, no model: the script has ended.",

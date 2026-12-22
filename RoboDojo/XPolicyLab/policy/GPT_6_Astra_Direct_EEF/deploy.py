@@ -38,6 +38,24 @@ def _planner(task_env: Any):
     return plan
 
 
+def _finger_opening(task_env: Any):
+    """How far the fingers of one arm are from fully closed, in metres."""
+    manager = getattr(task_env, "robot_manager", None)
+
+    def opening(arm: str) -> float | None:
+        try:
+            robot = manager.get_robot_by_arm_name(f"{arm}_arm")
+            env_idx = int(getattr(task_env, "env_idx", 0))
+            fingers = manager.get_end_effector_real_val(robot, env_idx_list=[env_idx])[env_idx]
+        except Exception:
+            return None
+        # Each finger joint reads 0 when the jaws meet: measured on 2026-12-22, a
+        # close on nothing left both at 0.0, whatever the lower end of gripper_scale.
+        return float(sum(max(0.0, float(value)) for value in fingers))
+
+    return opening
+
+
 def _policy_factory(*, action_spec, env, task_env):
     return EefAgentPolicy(
         action_spec=replace(
@@ -45,6 +63,7 @@ def _policy_factory(*, action_spec, env, task_env):
         ),
         env=env,
         planner=_planner(task_env),
+        finger_opening=_finger_opening(task_env),
     )
 
 

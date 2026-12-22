@@ -58,7 +58,13 @@ fi
 export L4_INSPECT_TRACE_DIR="${L4_INSPECT_TRACE_DIR:-${_trace_root}/${task_name}/seed-${seed}}"
 mkdir -p "${L4_INSPECT_TRACE_DIR}"
 condition="${XPL_CONDITION:-L4-inspect-local}"
-additional_info="condition=${condition},planner=${L4_INSPECT_PLANNER:-sonnet},model=${L4_INSPECT_MODEL:-},depth=off,keep_all_images=${L4_INSPECT_KEEP_ALL_IMAGES:-1},image_horizon=${L4_INSPECT_IMAGE_HORIZON:-2},max_llm_calls=${L4_INSPECT_MAX_LLM_CALLS:-100},action_type=${action_type}"
+# Real-time variants (realtime.py) get their own result directory; the stock agent keeps its name.
+rt_tag=""
+if [[ "${L4_INSPECT_RT_WAYPOINTS:-0}" != "0" || "${L4_INSPECT_RT_NOTE:-1}" != "1" \
+      || "${L4_INSPECT_RT_PREDICT:-0}" != "0" || "${L4_INSPECT_RT_SKILLS:-0}" != "0" ]]; then
+    rt_tag=",rt=wp${L4_INSPECT_RT_WAYPOINTS:-0}-note${L4_INSPECT_RT_NOTE:-1}-pred${L4_INSPECT_RT_PREDICT:-0}-skill${L4_INSPECT_RT_SKILLS:-0}"
+fi
+additional_info="condition=${condition}${rt_tag},planner=${L4_INSPECT_PLANNER:-sonnet},model=${L4_INSPECT_MODEL:-},depth=off,keep_all_images=${L4_INSPECT_KEEP_ALL_IMAGES:-1},image_horizon=${L4_INSPECT_IMAGE_HORIZON:-2},max_llm_calls=${L4_INSPECT_MAX_LLM_CALLS:-100},action_type=${action_type}"
 
 cleanup() {
     if [[ -n "${SERVER_PID:-}" ]]; then
