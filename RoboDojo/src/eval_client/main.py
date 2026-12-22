@@ -127,6 +127,12 @@ if enable_monitor:
 
     get_monitor().start(enabled=True)
 
+# Isaac Sim 6: use the experience file and Kit settings the 6.1 port was validated with
+# (the default experience, isaaclab.python.kit, cannot be loaded by Isaac Sim 6.1).
+from src.eval_client.isaacsim6_launch import apply_isaacsim6_launch_defaults
+
+apply_isaacsim6_launch_defaults(args_cli)
+
 # Camera frames must not lag physics: make each Kit update wait for its frame.
 from env.camera_manager.capture.render_sync import add_zero_delay_kit_args
 
