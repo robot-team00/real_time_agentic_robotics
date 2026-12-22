@@ -3,7 +3,7 @@
 #
 # Sets up, in this order of precedence on PATH:
 #   1. <author>/envs/RoboDojo       personal overlay venv (on /workspace, persistent): `pip install` lands HERE
-#   2. /opt/rtar/.../envs/RoboDojo  shared Isaac Sim 5.1 env (local disk, restored from snapshot after restart)
+#   2. /opt/rtar/.../envs/RoboDojo  shared Isaac Sim 6.1 env (local disk, restored from snapshot after restart)
 #   3. conda itself (so RoboDojo's scripts can `conda activate RoboDojo` / `conda activate policy`)
 #
 # --with-keys also exports the author's API keys from <author>/.env. The claude-<author> launcher
@@ -47,8 +47,8 @@ export UV_CACHE_DIR=${UV_CACHE_DIR:-/workspace/.cache/uv/}
 # --- python: two personal environments per author (both on /workspace, persistent) -----------------
 #   RoboDojo = <author>/envs/RoboDojo   overlay venv on top of the shared Isaac Sim env in /opt/rtar:
 #              the simulator and the eval client run here; `pip install` in this shell lands here
-#   policy   = <author>/envs/policy     plain venv for XPolicyLab policy servers (they need
-#              websockets>=14 while Isaac Sim pins websockets 12; upstream keeps the two apart too)
+#   policy   = <author>/envs/policy     plain venv for XPolicyLab policy servers (upstream keeps the
+#              policy's packages apart from the simulator's, and so do we)
 # CONDA_ENVS_PATH makes these two NAMES resolve to YOUR environments, so upstream commands
 # (`--eval-env RoboDojo --policy-env policy`, `conda activate RoboDojo`) work unchanged.
 # Everything is exported statically (no `conda activate` call here), so it is valid even while

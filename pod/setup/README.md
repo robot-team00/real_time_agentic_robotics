@@ -10,7 +10,7 @@ Only `/workspace` (the network volume) survives a pod restart. Everything here i
 
 | Command | What it does |
 |---|---|
-| `bash /workspace/setup/bootstrap.sh` | Run once after every pod restart, or on a new pod attached to this volume. Restores the simulation environment (about 1.5 minutes). Then open a new terminal. |
+| `bash /workspace/setup/bootstrap.sh` | Run once after every pod restart, or on a new pod attached to this volume. Restores the simulation environment (about 2 minutes). Then open a new terminal. |
 | `claude-rah` / `claude-cho` | Start Claude Code as that author: own login, own directory, own branch. Extra arguments go to Claude (`claude-rah --continue`). Put `--tmux` first to keep it alive when your connection drops. |
 | `shell-rah` / `shell-cho` | A terminal as that author, with their Python environment and API keys loaded. |
 | `with-keys <command>` | Inside a Claude session: run one command with your API keys (Claude itself does not hold them). |
@@ -37,7 +37,8 @@ If a command is "not found" (first terminal after a restart), use the full path 
 
 ```
 /workspace                     network volume: persistent; fast for big files, slow for many small ones
-├── setup/                     these scripts          (bin/ = the commands above, logs/, ssh/ = GitHub keys)
+├── setup/                     these scripts          (bin/ = the commands above, logs/, ssh/ = GitHub keys,
+│                              isaacsim61/ = the Isaac Sim 6.1 port: patches, package pins, origin)
 ├── shared/
 │   ├── env-snapshots/         the simulation environment as one compressed file (restored after a restart)
 │   ├── Assets -> robodojo-hf/Assets    RoboDojo assets, 42 GB, read-only by convention
@@ -54,9 +55,11 @@ If a command is "not found" (first terminal after a restart), use the full path 
 └── .cache/                    pip, uv and Hugging Face caches
 
 /opt/rtar                      local disk: fast, WIPED on restart, restored from the snapshot
-├── miniforge3/envs/RoboDojo   shared environment: Python 3.11, Isaac Sim 5.1, IsaacLab, cuRobo, PyTorch
-├── third_party/               IsaacLab and cuRobo sources (linked into each RoboDojo/third_party)
-└── cache/                     shader and kernel caches
+├── miniforge3/envs/RoboDojo   shared environment: Python 3.12, Isaac Sim 6.1, IsaacLab, cuRobo, PyTorch
+│                              (Isaac Sim keeps its shader cache in here, so snapshots carry it)
+├── third_party/               IsaacLab (with the Isaac Sim 6.1 patch) and cuRobo sources,
+│                              linked into each RoboDojo/third_party
+└── cache/                     kernel and other small caches
 ```
 
 ## Shared or personal?
@@ -69,7 +72,12 @@ If a command is "not found" (first terminal after a restart), use the full path 
 - Packages for a policy server go into your other environment: `"$RTAR_POLICY_ENV/bin/pip" install <package>`.
 - If the shared environment really must change: agree with the other author, install with
   `/opt/rtar/miniforge3/envs/RoboDojo/bin/python -m pip install ...`, test, then run `rtar-env-save`.
-  Without `rtar-env-save` the change is lost at the next restart.
+  Without `rtar-env-save` the change is lost at the next restart. Never change the versions of
+  Isaac Sim, IsaacLab, PyTorch, numpy or warp there: they are pinned together (see "Isaac Sim version").
+- When the agent packages are installed into your `envs/RoboDojo`, pip prints
+  `isaacsim-kernel 6.1.0.0 requires idna==3.10, but you have idna 3.22`. That is expected: the OpenAI
+  client needs a newer `idna` than Isaac Sim pins, and yours takes precedence. The episodes listed
+  below ran in exactly that configuration.
 
 ## Running RoboDojo
 
@@ -83,9 +91,29 @@ bash scripts/robodojo.sh doctor --policy-dir XPolicyLab/policy/demo_policy --pol
 # wiring check without the simulator (a few seconds)
 (cd XPolicyLab/policy/demo_policy && EVAL_ENV_TYPE=debug bash eval.sh RoboDojo stack_bowls demo arx_x5 joint 0 0 0 policy RoboDojo)
 
-# one simulated episode with the do-nothing demo policy
-bash scripts/robodojo.sh eval --policy-dir XPolicyLab/policy/demo_policy --task stack_bowls --ckpt demo --policy-env policy --eval-num 1
+# one simulated episode with the do-nothing demo policy (about 3 minutes)
+bash scripts/robodojo.sh eval --policy-dir XPolicyLab/policy/demo_policy --task stack_bowls --ckpt demo --policy-env policy --eval-num 1 --action-type joint
 ```
+
+What to expect from that episode: about a minute until the simulator takes its first step (several
+minutes the first time a scene is rendered, while its shaders are compiled), then 800 steps at about
+8 steps per second. It ends with `Success nums: 0, Fail nums: 1`, which is correct for a policy that
+does nothing. The result file `_result.json` and three camera videos are written to
+`eval_result/RoboDojo/stack_bowls/demo_policy/arx_x5/<settings>/<run>/`.
+
+Two things that are easy to get wrong:
+
+- **Exit code 0 does not mean the episode ran.** When policy or agent code raises an exception, the
+  evaluation client catches it, counts the episode as failed and still exits with code 0. Such an
+  episode has an `"error"` entry in `_result.json`, and the log has a line containing
+  `unhandled exception`. Check for both before you trust a result.
+  The port has a switch for its own test runner, `ROBODOJO_FAIL_FAST=1`, that makes the client
+  re-raise such an exception. Do not use it with the commands above: the simulator then does not shut
+  down (here it was still running three minutes after the exception) and has to be stopped by hand.
+- **The demo policy needs `--action-type joint`.** `robodojo.sh eval` defaults to end-effector actions
+  (`ee`), and the demo policy's own check then rejects the first action (`Missing action keys`),
+  because the evaluation client is never told the action type. That is how the upstream code behaves;
+  it has nothing to do with the simulator version.
 
 The LLM agent harness is in `RoboDojo/XPolicyLab/policy/GPT_6_Astra_Direct_EEF/`. Its policy
 environment is given as a directory, `"$ROBODOJO_ROOT/XPolicyLab"`, and it is run through
@@ -97,7 +125,8 @@ with-keys bash policy/GPT_6_Astra_Direct_EEF/eval.sh \
     RoboDojo general_pickup no-checkpoint arx_x5 joint 0 0 0 "$ROBODOJO_ROOT/XPolicyLab" RoboDojo
 ```
 
-This agent has no offline mode: it always needs the simulator.
+This agent has no offline mode: it always needs the simulator. It has not been run on this pod yet,
+because that needs an API key.
 
 Results are written to `RoboDojo/eval_result/` in your own directory.
 
@@ -105,6 +134,93 @@ The robot configuration files that upstream's install guide generates with
 `utils/update_embodiment_config_path.py` (`Assets/Robots/*/curobo.yml`) already exist in the shared
 assets, written with the shared path. Skip that step: running the script in your checkout would
 rewrite the shared files with your own path.
+
+## Isaac Sim version: 6.1, through an unofficial port
+
+RoboDojo officially supports Isaac Sim 5.1 only. Since 2026-12-22 this pod runs it on
+**Isaac Sim 6.1** (Python 3.12, PyTorch 2.11 with CUDA 13, numpy 2.3). Read this section before you
+report any number.
+
+**Why.** Isaac Sim 5.1's renderer crashes at start-up on NVIDIA driver branch 595 (see "Hardware
+limits" below). Every ray-tracing GPU in RunPod's Secure Cloud was on that branch when we looked, and
+Secure Cloud is the only place where this network volume can be mounted. RoboDojo's maintainers do
+not plan to move to Isaac Sim 6 yet
+([RoboDojo issue 24](https://github.com/robodojo-benchmark/RoboDojo/issues/24)).
+
+**What the port is.**
+[RoboDojo pull request 74](https://github.com/robodojo-benchmark/RoboDojo/pull/74), written by an
+outside contributor. RoboDojo's maintainers have not reviewed or merged it. It keeps RoboDojo's
+Isaac Lab 2.3 interfaces and consists of a patch for RoboDojo (13 files), a patch for RoboDojo's
+IsaacLab fork (24 files) and 269 pinned Python package versions. All of it is in
+`/workspace/setup/isaacsim61/`, with a note on where each part comes from. Its author reports a
+complete sweep of all 54 tasks with the do-nothing policy on RTX 4090 GPUs (driver 595.99.02), and
+says what is not claimed: "No deterministic replay, physics/score equivalence with Isaac Sim 5.1,
+trained policy quality, real-robot deployment, or official leaderboard approval".
+
+**What it means for the paper.**
+
+- Success rates measured here are **not comparable with RoboDojo's published or leaderboard
+  numbers**, which are for Isaac Sim 5.1. Say in the paper that the experiments ran on Isaac Sim 6.1
+  with this port, and give the commit of this repository.
+- The two cloth tasks, `fold_clothes` and `fold_clothes_random`, use a different cloth model
+  (PhysX surface deformables), because Isaac Sim 6.1 removed the old one. The port's author calls it
+  "not numerically equivalent" and asks that its parameters be disclosed with any result
+  (`isaacsim61/pr74/README.md`, "Garment physics"). These tasks run one environment per process.
+- The three liquid tasks, `pour_by_language`, `pour_liquid_into_cup` and
+  `pour_liquid_into_cup_random`: Isaac Sim 6.1 removed the fluid drag and lift settings. The port
+  leaves them out where they are zero and stops with an error where they are not.
+- If RoboDojo merges the pull request or publishes its own Isaac Sim 6 support, switch to that
+  (`isaacsim61/README.md` says how).
+
+**What has been run on this pod** (2026-12-22, RTX PRO 4500 Blackwell, driver 595.112.07):
+
+| Check | Result |
+|---|---|
+| `rtar-simcheck`: physics, then the renderer | both pass |
+| RoboDojo's `doctor`, from an author directory | 19 pass, 0 fail |
+| `stack_bowls` with the do-nothing demo policy, through `scripts/robodojo.sh eval` from an author directory | all 800 steps, result file, three 640x480 videos of 801 frames each, no simulator errors, 161 s. Log: `/workspace/setup/logs/verify-isaacsim61-rah-stack_bowls-joint.log` |
+| RoboDojo's motion planner (cuRobo) for one ARX X5 arm, outside the simulator. The LLM agent calls it for every move. | plans a Cartesian move in about 40 ms |
+| Restoring the saved environment as after a restart, then `rtar-simcheck` | restored in 104 s; both tests pass, and with the saved shader cache the renderer starts in about 10 s |
+
+The very first episode on this pod was run earlier the same day with the pull request's own test
+runner, in a separate trial environment: the same task took 328 s on a cold start (about 225 s until
+the first step, while shaders were compiled). Its result, videos and logs are kept in
+`/workspace/shared/isaacsim61-trial/results/`.
+
+**Not run here:** any task other than `stack_bowls`, so none of the cloth and liquid tasks;
+end-effector control inside the simulator; more than one environment in a process; two simulations
+at the same time; the LLM agent.
+
+**Our own additions to the port.** `RoboDojo/src/eval_client/isaacsim6_launch.py` makes the evaluation
+client start Isaac Sim 6 with the application profile the port was validated with
+(`isaaclab.python.headless.rendering.kit`), so `robodojo.sh` and every policy's `eval.sh` work as
+written. RoboDojo's default profile, `isaaclab.python.kit`, cannot be loaded by Isaac Sim 6.1: the
+process exits with code 55 after a line about `isaacsim.asset.browser`. A script of your own that
+creates an `AppLauncher` must pass that profile as `experience`; `/workspace/setup/simcheck/render.py`
+is a minimal example. Only headless runs were validated. The same file sizes Isaac Sim's thread pool
+by the CPU share this container may use (about 10 cores) instead of the 48 cores it can see.
+
+**Start-up time and the shader cache.** Isaac Sim 6.1 keeps its shader cache inside the shared
+environment (`/opt/rtar/miniforge3/envs/RoboDojo/lib/python3.12/site-packages/isaacsim/kit/cache`),
+so the saved snapshot carries it across restarts. The first run of a scene that is not in the cache
+yet takes minutes longer. Running `rtar-env-save` after such runs keeps the new cache entries.
+
+**Going back to Isaac Sim 5.1.** Needs a pod whose host runs NVIDIA driver 570 or 580
+(`rtar-runpod-hosts` shows where they are). It has not been tried end to end, because no such pod
+was available.
+
+1. Shared environment: the Isaac Sim 5.1 snapshot is kept on the volume.
+   `echo isaacsim51-env-20261221-135507.tar.zst > /workspace/shared/env-snapshots/CURRENT`, then
+   `bash /workspace/setup/env_snapshot.sh restore --force`.
+2. RoboDojo code, on each branch that should run on 5.1: `git revert` the two commits named
+   "RoboDojo: choose the headless rendering experience on Isaac Sim 6" and
+   "RoboDojo: Isaac Sim 6.1 port (unofficial, from upstream pull request 74)", in that order.
+3. Personal environments: `bash /workspace/setup/add_author.sh <name>` for each author. It notices the
+   other Python version and rebuilds both environments.
+4. `rtar-simcheck`.
+
+The git tag `setup-isaacsim-5.1` is the last state of `main` before the switch; its
+`pod/setup/build_base_env.sh` builds the Isaac Sim 5.1 environment from scratch.
 
 ## After a restart, or on a new pod
 
@@ -117,12 +233,18 @@ ones in `apt-packages.txt`), and anything you wrote outside `/workspace`.
 
 ## Hardware limits to know
 
-- **NVIDIA driver:** Isaac Sim 5.1 crashes at renderer start-up on host driver branch 59x. NVIDIA
-  tested it on 580.65.06, and RoboDojo's maintainers say the same: use driver 570 or 580
+- **NVIDIA driver:** the Isaac Sim 6.1 environment was run here on driver 595.112.07, and by the
+  port's author on 595.99.02. Older driver branches have not been tried with it. The driver belongs
+  to the host and cannot be changed from inside a pod. `rtar-simcheck` shows what a pod can do.
+- **Isaac Sim 5.1 and driver 595** (why this setup left RoboDojo's official version): Isaac Sim 5.1
+  crashes at renderer start-up on host driver branch 59x. NVIDIA tested it on 580.65.06, and
+  RoboDojo's maintainers say the same: use driver 570 or 580
   ([RoboDojo issue 23](https://github.com/robodojo-benchmark/RoboDojo/issues/23); a user there confirmed
-  580.173.02 works). The driver belongs to the host and cannot be changed from inside a pod, so a pod on
-  a 59x driver cannot run RoboDojo evaluations with Isaac Sim 5.1 (physics without cameras still works).
-  `rtar-simcheck` tells you which case you are in.
+  580.173.02 works). On this pod's RTX PRO 4500 Blackwell (595.112.07) and on an RTX PRO 4000 Blackwell
+  (595.112.13) it crashes in `librtx.scenedb.plugin.so` while the renderer creates its GPU tables.
+  Tried without success: about 25 renderer settings, hiding Vulkan sparse-memory support from
+  Isaac Sim, and NVIDIA's last patch release of the same Kit line (Kit 107.3.7 with its matching
+  renderer build), which crashes at the same place. Physics without cameras works.
 - **Which RunPod hosts have which driver:** RunPod labels each host with the CUDA version its driver
   supports: 13.0 is driver 580, 13.2 is driver 595. `rtar-runpod-hosts` reads RunPod's public catalogue
   and shows which GPU types have free hosts on which driver branch (`--all`: every data centre,
@@ -132,37 +254,17 @@ ones in `apt-packages.txt`), and anything you wrote outside `/workspace`.
   The Community Cloud had hosts on drivers 570 and 580 that day; its stock changes by the minute
   (RTX 3090, L40S, RTX 4000 Ada and RTX A4500 were seen). A pod there keeps its files on that one host
   and cannot mount this volume.
-  To deploy on a 580 host when one exists: **Additional filters → CUDA Versions → 13.0**, with the
-  CUDA 13.0, Ubuntu 24.04 version of the PyTorch template. Prefer a card that is not Blackwell (RTX PRO
-  4000/4500/6000, RTX 50). First command on a new pod:
-  `nvidia-smi --query-gpu=driver_version --format=csv,noheader`.
-- **What was tried on driver 595 (it cannot be fixed from inside a pod):** RTX PRO 4000 Blackwell
-  (595.112.13) and RTX PRO 4500 Blackwell (595.112.07) both crash in `librtx.scenedb.plugin.so` while
-  the renderer creates its GPU tables. Tried without success: about 25 renderer settings, hiding Vulkan
-  sparse-memory support from Isaac Sim, and NVIDIA's last patch release of the same Kit line
-  (Kit 107.3.7 with its matching renderer build), which crashes at the same place.
-- **Isaac Sim 6 on driver 595:** Isaac Sim 6.3 starts and renders a camera image on this host (tested
-  2026-12-21). RoboDojo itself supports only Isaac Sim 5.1, and its maintainers do not plan to move yet
-  ([RoboDojo issue 24](https://github.com/robodojo-benchmark/RoboDojo/issues/24)). An unofficial pull
-  request that the maintainers have not reviewed
-  ([RoboDojo pull request 74](https://github.com/robodojo-benchmark/RoboDojo/pull/74)) ports RoboDojo to
-  Isaac Sim 6.1 on driver 595. It replaces the cloth physics model (2 of the 54 tasks) and claims no
-  score equivalence with 5.1. Its patch, ported to the RoboDojo version in this repository, and the
-  build recipe are in `/workspace/shared/isaacsim61-trial/`.
-  **One episode has been run with it on this pod** (2026-12-22, RTX PRO 4500 Blackwell, driver
-  595.112.07): `stack_bowls` with the do-nothing `demo_policy` completed all 800 steps and wrote its
-  result file and three 640x480 camera videos. It took 328 s on a first run: about 225 s of start-up
-  with shader compilation, then about 8 steps per second. Result, videos and logs are in
-  `/workspace/shared/isaacsim61-trial/results/`. No other task has been tried here, in particular none
-  of the cloth and fluid tasks. **This setup has not been switched to it:** `/opt/rtar`, `rtar-simcheck`
-  and the authors' environments are still Isaac Sim 5.1.
-  To repeat the trial: `bash /workspace/shared/isaacsim61-trial/restore-trial-env.sh` unpacks the trial
-  environment to `/opt/rtar-scratch/pr74` (26 GB; together with `/opt/rtar` this fills a 50 GB local
-  disk, and the first run adds about 1.5 GB of shader caches inside it), then
-  `/opt/rtar-scratch/pr74/run61.sh --tasks stack_bowls --gpu 0 --timeout 2400`.
+  To deploy on a 580 host when one exists (only needed for Isaac Sim 5.1): **Additional filters → CUDA
+  Versions → 13.0**, with the CUDA 13.0, Ubuntu 24.04 version of the PyTorch template. First command
+  on a new pod: `nvidia-smi --query-gpu=driver_version --format=csv,noheader`.
 - **GPUs to avoid:** A100/H100-class cards (no ray-tracing hardware, unsupported by Isaac Sim).
 - **Memory:** Isaac Sim needs 32 GB RAM as a minimum. Both authors share one GPU and one pool of RAM,
   so two simulations at once need room for both. `nvidia-smi` shows who is using the GPU.
+- **CPU:** the pod shows 48 cores but may use only about 10 of them, shared by both authors. Keep
+  that in mind when you measure latency: a second simulation, or a library that starts one thread
+  per visible core, slows the first one down.
+- **Local disk:** 50 GB, of which the shared environment takes 28 GB. Simulator logs and caches are
+  written there too and disappear at a restart.
 
 ## Maintenance
 
@@ -170,12 +272,16 @@ ones in `apt-packages.txt`), and anything you wrote outside `/workspace`.
 |---|---|
 | Add an author | `bash /workspace/setup/add_author.sh <name>` (safe to re-run; it repairs links and environments) |
 | Remove an author | `bash /workspace/setup/remove_author.sh <name> [--delete-files]` |
-| Rebuild the shared environment from scratch | `bash /workspace/setup/build_base_env.sh`, then `rtar-env-save` |
+| Rebuild the shared environment from scratch | `bash /workspace/setup/build_base_env.sh` (about 8 minutes), then one episode to fill the shader cache, then `rtar-env-save` |
 | Download the assets again | `bash /workspace/setup/download_assets.sh` |
 | Update the vendored upstream code | in `/workspace/shared/repo-main`: `tools/vendor_upstream.sh`, then `git merge upstream` on main |
 
 A copy of these scripts is kept in the project repository under `pod/setup/`, so the pod can be
-rebuilt even if the network volume is lost.
+rebuilt even if the network volume is lost. `tools/sync_pod_setup.sh` in the repository refreshes
+that copy; run it and commit on `main` after changing anything here.
+
+Installing and starting Isaac Sim means accepting NVIDIA's licence terms for it. These scripts do
+that for you by setting `OMNI_KIT_ACCEPT_EULA=YES` (`build_base_env.sh`, `activate.sh`, `simcheck.sh`).
 
 ## Rebuilding everything from nothing
 
@@ -185,7 +291,8 @@ If the network volume is ever lost, a new one can be rebuilt from the project re
 ```bash
 git clone https://github.com/robot-team00/real_time_agentic_robotics.git /tmp/rtar
 mkdir -p /workspace/setup && cp -a /tmp/rtar/pod/setup/. /workspace/setup/
-bash /workspace/setup/build_base_env.sh        # Isaac Sim 5.1, IsaacLab, cuRobo into /opt/rtar
+cp /tmp/rtar/pod/workspace-CLAUDE.md /workspace/CLAUDE.md   # the pod-wide notes every Claude session loads
+bash /workspace/setup/build_base_env.sh        # Isaac Sim 6.1, IsaacLab, cuRobo into /opt/rtar
 bash /workspace/setup/env_snapshot.sh save     # so that it survives the next restart
 bash /workspace/setup/download_assets.sh       # RoboDojo assets from Hugging Face
 bash /workspace/setup/add_author.sh rah        # creates new SSH keys: add them on GitHub again

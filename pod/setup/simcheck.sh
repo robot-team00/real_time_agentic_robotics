@@ -27,9 +27,21 @@ row "NVIDIA driver" "${drv:-NOT FOUND}"
 row "RAM limit" "${mem_gb} GB"
 row "CPU limit" "${cpus} cores"
 row "local disk free" "$(df -h --output=avail / | tail -1 | xargs)"
+# Which Isaac Sim is installed decides which host drivers work (VERSIONS is written by build_base_env.sh;
+# the Isaac Sim 5.1 environment of git tag setup-isaacsim-5.1 has no "isaacsim=" line in it).
+sim_ver=$(sed -n 's/^isaacsim=//p' "$RTAR_LOCAL/VERSIONS" 2>/dev/null | head -1)
+row "Isaac Sim" "${sim_ver:-5.1 (environment built before the move to 6.1)}"
+sim_major=${sim_ver%%.*}; [[ $sim_major =~ ^[0-9]+$ ]] || sim_major=5
 major=${drv%%.*}
 if [[ -z $drv ]]; then
   echo "  !! no NVIDIA GPU visible"; fail=1
+elif (( sim_major >= 6 )); then
+  if (( major >= 595 )); then
+    echo "  ok driver $drv is on the branch this Isaac Sim 6.1 environment was validated on (595)"
+  else
+    echo "  ?? driver $drv is older than the 595 branch this Isaac Sim 6.1 environment was validated on."
+    echo "     It has not been tried; the render test below shows what really happens here."
+  fi
 elif (( major >= 590 )); then
   echo "  !! driver $drv: Isaac Sim 5.1's renderer is known to crash at start-up on the 59x branch (and"
   echo "     nothing newer was validated for it). NVIDIA tested 5.1 on 580.65.06. The driver belongs to the"
@@ -80,6 +92,6 @@ if (( fail )); then
 else
   echo "RESULT: OK — Isaac Sim starts on this pod. Next, one real episode from your author shell:"
   echo "  cd \$ROBODOJO_ROOT && bash scripts/robodojo.sh eval --policy-dir XPolicyLab/policy/demo_policy \\"
-  echo "      --task stack_bowls --ckpt demo --policy-env policy --eval-num 1"
+  echo "      --task stack_bowls --ckpt demo --policy-env policy --eval-num 1 --action-type joint"
 fi
 exit $fail

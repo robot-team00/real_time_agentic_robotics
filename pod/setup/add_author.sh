@@ -94,8 +94,18 @@ ln -sfn "$RTAR_THIRD_PARTY/curobo" "$rd/third_party/curobo"
 
 # -- personal environments (on /workspace: they survive restarts; ~50 files/s, so creation is slow)
 [[ -f $RTAR_READY ]] || rtar_die "shared env $RTAR_ENV is not ready — run: bash $RTAR_SETUP/bootstrap.sh   then re-run add_author.sh"
+base_py=$("$RTAR_ENV/bin/python" -c 'import sys; print("%d.%d" % sys.version_info[:2])')
 make_venv() {   # make_venv <dir> <prompt> [extra venv args]
-  local v=$1 prompt=$2; shift 2
+  local v=$1 prompt=$2 have old; shift 2
+  # A venv belongs to one Python version. When the shared env moves to another one (as it did from
+  # Isaac Sim 5.1 / Python 3.11 to Isaac Sim 6.1 / Python 3.12) the old venv cannot be used any more:
+  # keep it aside, so that its package list stays readable, and build a new one.
+  have=$(sed -n 's/^version *= *\([0-9]*\.[0-9]*\).*/\1/p' "$v/pyvenv.cfg" 2>/dev/null || true)
+  if [[ -n $have && $have != "$base_py" ]]; then
+    old=$(dirname "$v")/.old/$(basename "$v").python$have
+    rtar_warn "$v was built for Python $have; the shared env is now Python $base_py. Keeping the old one as $old and rebuilding."
+    mkdir -p "$(dirname "$old")"; rm -rf "$old"; mv "$v" "$old"
+  fi
   if [[ ! -x $v/bin/python || ! -f $v/pyvenv.cfg ]]; then
     rtar_log "creating $v (about a minute on the network volume)"
     "$RTAR_ENV/bin/python" -m venv --prompt "$prompt" "$@" "$v"
@@ -116,7 +126,8 @@ if [[ -f $req ]]; then
     echo "$want" > "$sim/.rtar-agent-reqs"
   fi
 fi
-# 2) policy-server env: XPolicyLab's server needs websockets>=14, Isaac Sim pins websockets 12
+# 2) policy-server env: kept apart from the simulator env, as upstream does (a policy's own packages
+#    must never be able to break the simulator)
 pol=$dir/envs/policy
 make_venv "$pol" "$name-policy"
 [[ -L $rd/XPolicyLab/.venv || ! -e $rd/XPolicyLab/.venv ]] || rtar_die "$rd/XPolicyLab/.venv exists and is not a link — move it away and re-run"

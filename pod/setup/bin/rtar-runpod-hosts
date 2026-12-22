@@ -4,9 +4,11 @@
 Reads RunPod's public catalogue. It needs no account and sends no API key.
 
 RunPod labels every host with the CUDA version its driver supports:
-    13.0 = driver 580  (the branch NVIDIA tested Isaac Sim 5.1 on)
-    13.2 = driver 595  (Isaac Sim 5.1's renderer crashes at start-up)
+    13.0 = driver 580  (the branch NVIDIA tested Isaac Sim 5.1 on; RoboDojo's official version)
+    13.2 = driver 595  (Isaac Sim 5.1's renderer crashes at start-up; this pod's setup therefore uses
+                        the Isaac Sim 6.1 port, which was run on this branch)
 For each GPU type that has a free machine, this prints which host CUDA versions are on offer.
+It matters when choosing a new pod, and for going back to RoboDojo's official Isaac Sim 5.1.
 
     rtar-runpod-hosts               this pod's data centre, Secure Cloud (network volumes only work there)
     rtar-runpod-hosts --all         every data centre
@@ -88,11 +90,13 @@ def main():
                                            a["minMemory"] or "?", "  ".join(cells)))
     print()
     if usable:
-        print("Hosts on a driver branch Isaac Sim 5.1 supports (570 to 580); it needs 32 GB RAM or more:")
+        print("Hosts on a driver branch Isaac Sim 5.1 (RoboDojo's official version) supports, 570 to 580;")
+        print("it needs 32 GB RAM or more:")
         print("\n".join(usable))
         print("Deploy with: Additional filters > CUDA Versions > that version, and a template of the same CUDA version.")
     else:
-        print("No ray-tracing GPU here is on a driver below the 59x branch, so Isaac Sim 5.1 cannot render on any of them.")
+        print("No ray-tracing GPU here is on a driver below the 59x branch, so Isaac Sim 5.1 (RoboDojo's official")
+        print("version) cannot render on any of them. The Isaac Sim 6.1 port this setup uses runs on driver 595.")
     print("A100/H100-class cards are left out: they have no ray-tracing hardware.")
 
 
