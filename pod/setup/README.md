@@ -148,8 +148,18 @@ ones in `apt-packages.txt`), and anything you wrote outside `/workspace`.
   ([RoboDojo pull request 74](https://github.com/robodojo-benchmark/RoboDojo/pull/74)) ports RoboDojo to
   Isaac Sim 6.1 on driver 595. It replaces the cloth physics model (2 of the 54 tasks) and claims no
   score equivalence with 5.1. Its patch, ported to the RoboDojo version in this repository, and the
-  build recipe are in `/workspace/shared/isaacsim61-trial/`. The environment builds on this pod.
-  **No episode has been run with it here yet, and this setup has not been switched to it.**
+  build recipe are in `/workspace/shared/isaacsim61-trial/`.
+  **One episode has been run with it on this pod** (2026-12-22, RTX PRO 4500 Blackwell, driver
+  595.112.07): `stack_bowls` with the do-nothing `demo_policy` completed all 800 steps and wrote its
+  result file and three 640x480 camera videos. It took 328 s on a first run: about 225 s of start-up
+  with shader compilation, then about 8 steps per second. Result, videos and logs are in
+  `/workspace/shared/isaacsim61-trial/results/`. No other task has been tried here, in particular none
+  of the cloth and fluid tasks. **This setup has not been switched to it:** `/opt/rtar`, `rtar-simcheck`
+  and the authors' environments are still Isaac Sim 5.1.
+  To repeat the trial: `bash /workspace/shared/isaacsim61-trial/restore-trial-env.sh` unpacks the trial
+  environment to `/opt/rtar-scratch/pr74` (26 GB; together with `/opt/rtar` this fills a 50 GB local
+  disk, and the first run adds about 1.5 GB of shader caches inside it), then
+  `/opt/rtar-scratch/pr74/run61.sh --tasks stack_bowls --gpu 0 --timeout 2400`.
 - **GPUs to avoid:** A100/H100-class cards (no ray-tracing hardware, unsupported by Isaac Sim).
 - **Memory:** Isaac Sim needs 32 GB RAM as a minimum. Both authors share one GPU and one pool of RAM,
   so two simulations at once need room for both. `nvidia-smi` shows who is using the GPU.
