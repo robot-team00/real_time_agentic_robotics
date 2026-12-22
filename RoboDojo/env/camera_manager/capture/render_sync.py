@@ -122,6 +122,39 @@ def _report_active() -> None:
     print("[render_sync] zero-delay Kit settings active; one delivered frame per capture.")
 
 
+_physics_to_renderer_checked = False
+
+
+def ensure_physics_reaches_renderer() -> None:
+    """Make PhysX write body transforms where the renderer reads them.
+
+    The Isaac Sim 6.1 experience file ``isaaclab.python.headless.rendering.kit``
+    sets ``/physics/updateToUsd = false`` and expects Fabric to carry the
+    transforms. RoboDojo runs CPU physics with ``use_fabric=False``, so with
+    that experience neither path is active: the simulation moves, and every
+    camera keeps showing the pose of the first frame. Found on 2026-12-22 in
+    agent episodes (the joint state moved 40 cm, the images did not change).
+    Without Fabric the transforms have to go to USD.
+    """
+    global _physics_to_renderer_checked
+    if _physics_to_renderer_checked:
+        return
+    _physics_to_renderer_checked = True
+    try:
+        import carb.settings
+
+        settings = carb.settings.get_settings()
+    except Exception:
+        return
+    if _truthy(settings.get("/physics/fabricEnabled")) or _truthy(settings.get("/physics/updateToUsd")):
+        return
+    settings.set_bool("/physics/updateToUsd", True)
+    print(
+        "[render_sync] /physics/fabricEnabled and /physics/updateToUsd were both off: cameras would "
+        "show a frozen scene. Set /physics/updateToUsd=true."
+    )
+
+
 def wait_for_latest_cameras(
     env,
     capture_manager=None,
@@ -135,6 +168,7 @@ def wait_for_latest_cameras(
     delivery is required. Returns the number of ``env.render()`` calls made.
     """
     del capture_manager  # kept for call compatibility; the fence is global
+    ensure_physics_reaches_renderer()
     required = max(1, int(min_passes))
     if not zero_delay_active():
         _warn_missing_settings()
