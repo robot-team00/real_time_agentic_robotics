@@ -139,6 +139,9 @@ Planner overrides (environment):
 | `L4_INSPECT_RT_PREDICT` | `0` | `1` adds the prediction paragraph to the system message and an `expect` field |
 | `L4_INSPECT_RT_SKILLS` | `0` | `1` adds the tools `grasp` and `place`, whose contact phase runs locally without a model call |
 | `L4_INSPECT_RT_FREE` | `0` | `1` adds the tools `translate` and `rotate` (a relative offset of one arm, nothing else) for motion through free space; `move_eef` stays for contact |
+| `L4_INSPECT_RT_OVERLAY` | `0` | `1` draws a cross at each arm's grasp point in every image (projected through the camera calibration, `geometry.py`) and lists its pixel |
+| `L4_INSPECT_RT_LOCATE` | `0` | `1` adds the tool `locate`: pixels of the latest images to world positions, by two-view triangulation or on a horizontal plane; RGB and calibration only, no robot motion |
+| `L4_INSPECT_RT_GRASP_CHECK` | `0` | `1` reports the measured finger gap in every observation and stops a waypoint sequence when closed jaws hold nothing |
 | `L4_INSPECT_RT_GUARD_MM` | `25` | a local sequence stops when a step ends farther than this from its target |
 | `L4_INSPECT_DEPTH` | `off` | must stay `off` or unset |
 

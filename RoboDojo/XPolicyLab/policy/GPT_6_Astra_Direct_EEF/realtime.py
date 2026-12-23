@@ -25,6 +25,14 @@ thinking to, so they cannot change between calls.
 ``L4_INSPECT_RT_FREE=1``       the tools ``translate`` and ``rotate``: a relative
     motion of one arm's grasp point with nothing else to fill in, for motion
     through free space. move_eef stays the tool for work in contact.
+``L4_INSPECT_RT_OVERLAY=1``    each image carries a cross at every arm's grasp
+    point that is in view, and the observation gives the crosses' pixels: the
+    projection of a point the robot knows, through the camera's calibration.
+``L4_INSPECT_RT_LOCATE=1``     the tool ``locate``: pixels in the latest images in,
+    world positions out, by two-view triangulation or on a horizontal plane.
+    RGB and calibration only. It does not move the robot.
+``L4_INSPECT_RT_GRASP_CHECK=1``  the observation reports the measured finger gap,
+    and a sequence stops by itself when jaws that were closed hold nothing.
 ``L4_INSPECT_RT_GUARD_MM``     a local sequence stops when a step ends farther than
     this from its target (default 25).
 """
@@ -68,6 +76,9 @@ class Settings:
     predict: bool = False
     skills: bool = False
     free: bool = False
+    overlay: bool = False
+    locate: bool = False
+    grasp_check: bool = False
     guard_mm: float = 25.0
 
     def problem(self) -> str | None:
@@ -81,7 +92,16 @@ class Settings:
 
     @property
     def any(self) -> bool:
-        return bool(self.waypoints) or not self.note or self.predict or self.skills or self.free
+        return (
+            bool(self.waypoints)
+            or not self.note
+            or self.predict
+            or self.skills
+            or self.free
+            or self.overlay
+            or self.locate
+            or self.grasp_check
+        )
 
     def as_record(self) -> dict[str, Any]:
         return {
@@ -91,6 +111,9 @@ class Settings:
             "predict": self.predict,
             "skills": self.skills,
             "free": self.free,
+            "overlay": self.overlay,
+            "locate": self.locate,
+            "grasp_check": self.grasp_check,
             "guard_mm": self.guard_mm,
         }
 
@@ -166,9 +189,63 @@ def tools(
     ]
     if settings.free:
         result.extend(_free_tools(function))
+    if settings.locate:
+        result.append(_locate_tool(function))
     if settings.skills:
         result.extend(_skill_tools(function))
     return [*result, *terminal_tools]
+
+
+LOCATE_NAME = "locate"
+MAX_LOCATE_POINTS = 6
+# Two pixels are taken as the same point when their rays pass this close.
+LOCATE_MAX_GAP_M = 0.015
+
+
+def _locate_tool(
+    function: Callable[[str, str, dict[str, Any]], dict[str, Any]],
+) -> dict[str, Any]:
+    number = {"type": "number"}
+    name = {"type": "string"}
+    return function(
+        LOCATE_NAME,
+        (
+            "Measure where things are, without moving the robot. Each point names a pixel "
+            "(u from the left edge, v from the top edge) in one of the latest images, and "
+            "comes back as a world-frame position in metres, the same frame move_eef uses. "
+            "Give the same physical point in a second camera (camera_b, u_b, v_b) and the "
+            "two views are triangulated: that is the accurate way, and the answer says how "
+            "far apart the two lines of sight pass, so a mismatch shows. With one camera "
+            "only, the answer is where the line of sight meets the horizontal plane at "
+            "height z (default: the table surface), which is right only for a point at "
+            f"that height. Up to {MAX_LOCATE_POINTS} points per call. This uses no env steps."
+        ),
+        {
+            "type": "object",
+            "properties": {
+                "points": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": MAX_LOCATE_POINTS,
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "label": name,
+                            "camera": name,
+                            "u": number,
+                            "v": number,
+                            "camera_b": name,
+                            "u_b": number,
+                            "v_b": number,
+                            "z": number,
+                        },
+                        "required": ["camera", "u", "v"],
+                    },
+                }
+            },
+            "required": ["points"],
+        },
+    )
 
 
 def _free_tools(
@@ -311,7 +388,15 @@ def _skill_tools(
 
 def system_text(settings: Settings) -> str:
     """Paragraphs added to the system message; empty when all variants are off."""
-    if not (settings.waypoints or settings.predict or settings.skills or settings.free):
+    if not (
+        settings.waypoints
+        or settings.predict
+        or settings.skills
+        or settings.free
+        or settings.overlay
+        or settings.locate
+        or settings.grasp_check
+    ):
         return ""
     parts = [
         "\n\nReal-time operation (this section overrides the notes above where they "
@@ -348,6 +433,34 @@ def system_text(settings: Settings) -> str:
             "where you stop just above it and look once before committing. The advice "
             "above to keep corrections to a few millimetres per call applies there and "
             "after a sequence has failed, not to travel and not to ordinary grasps."
+        )
+    if settings.overlay:
+        parts.append(
+            "Every image has a cross drawn at the grasp point of each arm that is in "
+            "view: magenta for the left arm, cyan for the right. The cross is computed "
+            "from the arm's pose and the camera's calibration, so it marks exactly the "
+            "point that x, y, z command, and the observation lists its pixel in each "
+            "camera. Use it instead of guessing where the grasp point sits in a wrist "
+            "view: the object is under the jaws when it is under the cross, and the "
+            "offset from the cross to the object in a straight-down wrist view is the "
+            "correction to make."
+        )
+    if settings.locate:
+        parts.append(
+            "Do not estimate positions by eye when a centimetre matters. Before the "
+            "first grasp, and before an insertion or a placement on a small target, "
+            "call locate with the pixel of the object or the target in two cameras "
+            "and move to the position it returns. One locate call costs far less than "
+            "a missed grasp. It takes several points at once, so measure everything "
+            "the next motions need in one call."
+        )
+    if settings.grasp_check:
+        parts.append(
+            "The observation reports the measured gap between each arm's fingers, "
+            "which the gripper reading cannot show: a gap of 0.0 mm after closing "
+            "means the jaws met and nothing is held. A sequence of waypoints stops by "
+            "itself as soon as jaws that were closed hold nothing, so a grasp and the "
+            "lift and carry that follow it may share one call."
         )
     if settings.free:
         parts.append(

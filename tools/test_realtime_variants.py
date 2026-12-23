@@ -24,8 +24,27 @@ sys.path.insert(0, str(REPO / "tools"))
 import fake_claude_api  # noqa: E402
 import test_claude_client as base  # noqa: E402
 from XPolicyLab.policy.GPT_6_Astra_Direct_EEF import policy as eef  # noqa: E402
-from XPolicyLab.policy.GPT_6_Astra_Direct_EEF import pose, realtime  # noqa: E402
+from XPolicyLab.policy.GPT_6_Astra_Direct_EEF import geometry, pose, realtime  # noqa: E402
 from XPolicyLab.policy.GPT_6_Astra_Direct_EEF.inspect.types import Observation  # noqa: E402
+
+
+def _camera(position, look_at):
+    """A camera in the simulator's convention: looking along -z, +y up."""
+    position = np.asarray(position, dtype=np.float64)
+    forward = np.asarray(look_at, dtype=np.float64) - position
+    forward /= np.linalg.norm(forward)
+    right = np.cross(forward, [0.0, 0.0, 1.0])
+    right /= np.linalg.norm(right)
+    T = np.eye(4)
+    T[:3, 0], T[:3, 1], T[:3, 2], T[:3, 3] = right, np.cross(right, forward), -forward, position
+    return np.array([[600.0, 0, 320], [0, 600.0, 240], [0, 0, 1]]), T
+
+
+CAMERAS = {
+    "head": _camera([0.0, -0.9, 1.6], [0.0, -0.1, 0.8]),
+    "left_wrist": _camera([-0.5, -0.5, 1.2], [0.0, -0.1, 0.8]),
+    "right_wrist": _camera([0.5, -0.5, 1.2], [0.0, -0.1, 0.8]),
+}
 
 
 class World:
@@ -117,6 +136,7 @@ class VariantTest(unittest.TestCase):
             env=env,
             planner=self.world.plan,
             finger_opening=self.world.opening,
+            cameras=lambda: CAMERAS,
         )
 
     def run_episode(self, policy: eef.EefAgentPolicy, turns: int = 30) -> list[dict]:
@@ -161,6 +181,9 @@ class VariantTest(unittest.TestCase):
                 "predict": False,
                 "skills": False,
                 "free": False,
+                "overlay": False,
+                "locate": False,
+                "grasp_check": False,
                 "guard_mm": 25.0,
             },
         )
@@ -372,6 +395,87 @@ class VariantTest(unittest.TestCase):
         chunks = self.run_episode(policy)
         self.assertEqual([bool(c.get("local")) for c in chunks[:2]], [False, True])
         self.assert_history_was_only_appended_to()
+
+    def test_the_overlay_marks_each_grasp_point_and_lists_its_pixel(self) -> None:
+        policy = self.start(L4_INSPECT_RT_OVERLAY="1")
+        observation = self.world.observation()
+        marked, text = policy._overlay(observation)
+        self.assertIn("Image sizes (width x height): 'head' 640x480", text)
+        self.assertIn("left grasp point pixel (u, v): 'head' (", text)
+        self.assertIn("right grasp point pixel (u, v): 'head' (", text)
+        K, T = CAMERAS["head"]
+        u, v = geometry.project(K, T, (0.3, -0.2, 0.92))
+        self.assertIn(f"'head' ({u:.0f}, {v:.0f})", text)
+        self.assertEqual(tuple(marked.images["head"][int(round(v)), int(round(u))]), (0, 255, 255))
+        self.assertFalse(np.array_equal(marked.images["head"], observation.images["head"]))
+        # The observation itself is left as it was: the video recorder reads it too.
+        again = self.world.observation()
+        self.assertTrue(np.array_equal(observation.images["head"], again.images["head"]))
+        self.assertIn("magenta for the left arm", policy._system_message())
+
+    def test_locate_triangulates_and_does_not_move_the_robot(self) -> None:
+        policy = self.start(L4_INSPECT_RT_LOCATE="1")
+        self.assertEqual(
+            [tool["function"]["name"] for tool in policy._tools], ["move_eef", "locate", "give_up"]
+        )
+        observation = self.world.observation()
+        point = (0.1, 0.05, 0.80)
+        head = geometry.project(*CAMERAS["head"], point)
+        wrist = geometry.project(*CAMERAS["right_wrist"], point)
+        outcome = policy._handle_motion(
+            "locate",
+            {
+                "points": [
+                    {"label": "cup", "camera": "head", "u": head[0], "v": head[1],
+                     "camera_b": "right_wrist", "u_b": wrist[0], "v_b": wrist[1]},
+                    {"camera": "head", "u": head[0], "v": head[1], "z": 0.80},
+                    {"camera": "head", "u": head[0], "v": head[1],
+                     "camera_b": "right_wrist", "u_b": wrist[0] + 60, "v_b": wrist[1]},
+                ]
+            },
+            observation,
+        )
+        self.assertIsNone(outcome.chunk)
+        self.assertFalse(outcome.repairable)
+        lines = outcome.tool_result.split("\n")
+        self.assertIn("cup: x=0.1000, y=0.0500, z=0.8000 (two views", lines[0])
+        self.assertIn("point 2: x=0.1000, y=0.0500 if it is at z=0.800", lines[1])
+        self.assertIn("probably not the same physical point", lines[2])
+        self.assertEqual(self.world.plans, 0)
+        for arguments, message in (
+            ({"points": []}, "non-empty list"),
+            ({"points": [{"camera": "top", "u": 1, "v": 1}]}, "unknown camera 'top'"),
+            ({"points": [{"camera": "head", "u": 900, "v": 1}]}, "is outside 'head'"),
+            ({"points": [{"camera": "head", "u": "a", "v": 1}]}, "'u' must be a number"),
+        ):
+            outcome = policy._handle_motion("locate", arguments, observation)
+            self.assertTrue(outcome.repairable)
+            self.assertIn(message, outcome.tool_result)
+
+    def test_a_sequence_stops_when_closed_jaws_hold_nothing(self) -> None:
+        policy = self.start(L4_INSPECT_RT_WAYPOINTS="6", L4_INSPECT_RT_GRASP_CHECK="1")
+        steps = [{"right_z": 0.80, "right_gripper": 0.0}, {"right_z": 0.95}, {"right_x": 0.2}]
+        outcome = policy._handle_motion(
+            "move_eef", {"waypoints": steps, "note": "x"}, self.world.observation()
+        )
+        self.world.play(outcome.chunk)
+        self.assertIsNone(policy._next_queued_chunk(self.world.observation()))
+        report = " ".join(policy._local_report)
+        self.assertIn("the right jaws are closed completely", report)
+        self.assertIn("its last 2 step(s) were not executed", report)
+        self.assertIn("Measured finger gap: left 108.0 mm, right 0.0 mm", policy._finger_gap_text())
+        # With something between the jaws the same sequence runs to its end.
+        policy = self.start(L4_INSPECT_RT_WAYPOINTS="6", L4_INSPECT_RT_GRASP_CHECK="1")
+        self.world.holding = True
+        outcome = policy._handle_motion(
+            "move_eef", {"waypoints": steps, "note": "x"}, self.world.observation()
+        )
+        self.world.play(outcome.chunk)
+        for _ in range(2):
+            chunk = policy._next_queued_chunk(self.world.observation())
+            self.assertIsNotNone(chunk)
+            self.world.play(chunk)
+        self.assertIn("the sequence is complete.", " ".join(policy._local_report))
 
     def test_settings_out_of_range_are_refused(self) -> None:
         with self.assertRaises(eef.InfrastructureFailure):

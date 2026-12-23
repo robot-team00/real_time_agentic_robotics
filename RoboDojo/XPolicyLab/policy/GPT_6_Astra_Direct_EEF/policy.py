@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import time
 from collections.abc import Callable, Mapping
@@ -28,7 +29,7 @@ from XPolicyLab.policy.GPT_6_Astra_Direct_EEF.inspect.types import (
     Observation,
 )
 
-from . import pose, realtime
+from . import geometry, pose, realtime
 
 Planner = Callable[..., Mapping[str, Any]]
 
@@ -52,6 +53,8 @@ _DEFAULT_MAX_DURATION_S = 10.0
 _DEFAULT_GRIPPER_DWELL_STEP = 0.18
 
 _LEGACY_KEYS = ("xyz", "quat", "arm", "left", "right")
+# A gripper command at or below this is a request to close on something.
+_CLOSED_COMMAND = 0.05
 
 
 def _function(name: str, description: str, parameters: dict[str, Any]) -> dict[str, Any]:
@@ -75,12 +78,14 @@ class EefAgentPolicy(JointAgentPolicy):
         *,
         planner: Planner,
         finger_opening: Callable[[str], float | None] | None = None,
+        cameras: Callable[[], Mapping[str, Any]] | None = None,
         **kwargs: Any,
     ) -> None:
         self._planner = planner
         # Proprioception for the local grasp skill: how far apart the fingers of
         # one arm really are, in metres. None when the caller has no robot.
         self._finger_opening = finger_opening
+        self._cameras = cameras
         # The tool description quotes the playout cap, so the limits have to be
         # known before the base constructor builds the tools.
         env = kwargs.get("env") or {}
@@ -99,6 +104,9 @@ class EefAgentPolicy(JointAgentPolicy):
             predict=_optional_bool(env, "L4_INSPECT_RT_PREDICT", False),
             skills=_optional_bool(env, "L4_INSPECT_RT_SKILLS", False),
             free=_optional_bool(env, "L4_INSPECT_RT_FREE", False),
+            overlay=_optional_bool(env, "L4_INSPECT_RT_OVERLAY", False),
+            locate=_optional_bool(env, "L4_INSPECT_RT_LOCATE", False),
+            grasp_check=_optional_bool(env, "L4_INSPECT_RT_GRASP_CHECK", False),
             guard_mm=_optional_float(env, "L4_INSPECT_RT_GUARD_MM", 25.0),
         )
         problem = self._rt.problem()
@@ -139,6 +147,8 @@ class EefAgentPolicy(JointAgentPolicy):
         self._queue_source = ""
         self._local_report: list[str] = []
         self._reported = ""
+        self._closed_arms: set[str] = set()
+        self._locate_calls = 0
         self._planner_s = 0.0
         super().reset()
 
@@ -259,8 +269,169 @@ class EefAgentPolicy(JointAgentPolicy):
         lines.extend(f"{label}={value:.4f}" for label, value in joints.items())
         return "\n".join(lines)
 
+    # Crosses of the overlay, per arm: magenta and cyan read on any background.
+    _CROSS_COLORS = {"left": (255, 0, 255), "right": (0, 255, 255)}
+
+    def _camera_models(self, observation: Observation) -> dict[str, tuple[np.ndarray, np.ndarray]]:
+        """Intrinsics for each image as sent, and its camera-to-world transform."""
+        if self._cameras is None:
+            return {}
+        try:
+            raw = self._cameras() or {}
+        except Exception:
+            return {}
+        models = {}
+        for name, image in observation.images.items():
+            if name not in raw:
+                continue
+            K, T = raw[name]
+            height, width = np.asarray(image).shape[:2]
+            if abs(float(K[0, 0]) - 1.0) < 1e-9:
+                continue  # no focal length known for this camera type
+            models[name] = (geometry.scaled_intrinsics(K, width, height), np.asarray(T))
+        return models
+
+    def _overlay(self, observation: Observation) -> tuple[Observation, str]:
+        """Draw each arm's grasp point into the images and list its pixels."""
+        models = self._camera_models(observation)
+        if not models:
+            return observation, ""
+        images = {name: np.array(image, copy=True) for name, image in observation.images.items()}
+        lines = []
+        for arm in pose.ARMS:
+            measured = self._measured_values(observation, arm)
+            if measured is None:
+                continue
+            point = (measured["x"], measured["y"], measured["z"])
+            seen = []
+            for name, (K, T) in models.items():
+                pixel = geometry.project(K, T, point)
+                if pixel is None:
+                    continue
+                if geometry.draw_cross(images[name], pixel[0], pixel[1], self._CROSS_COLORS[arm]):
+                    seen.append(f"'{name}' ({pixel[0]:.0f}, {pixel[1]:.0f})")
+            if seen:
+                lines.append(f"{arm} grasp point pixel (u, v): " + ", ".join(seen))
+        sizes = ", ".join(
+            f"'{name}' {image.shape[1]}x{image.shape[0]}" for name, image in images.items()
+        )
+        text = f"Image sizes (width x height): {sizes}"
+        if lines:
+            text += "\n" + "\n".join(lines)
+        dump = self._env.get("L4_INSPECT_RT_OVERLAY_DUMP")
+        if dump:
+            # For checking the calibration by eye: the images as the model gets them.
+            from PIL import Image
+
+            Path(dump).mkdir(parents=True, exist_ok=True)
+            for name, image in images.items():
+                Image.fromarray(image).save(Path(dump) / f"step{observation.step:04d}_{name}.jpg")
+        return dataclasses.replace(observation, images=images), text
+
+    def _finger_gap_text(self) -> str:
+        if self._finger_opening is None:
+            return ""
+        gaps = []
+        for arm in pose.ARMS:
+            opening = self._finger_opening(arm)
+            if opening is not None:
+                gaps.append(f"{arm} {opening * 1000:.1f} mm")
+        return "Measured finger gap: " + ", ".join(gaps) if gaps else ""
+
+    def _locate(self, arguments: Mapping[str, Any], observation: Observation) -> MotionOutcome:
+        """Answer a locate call: pixels of the latest images to world positions."""
+        points = arguments.get("points")
+        if not isinstance(points, list) or not points:
+            return self._repair("locate.points must be a non-empty list")
+        if len(points) > realtime.MAX_LOCATE_POINTS:
+            return self._repair(
+                f"locate takes at most {realtime.MAX_LOCATE_POINTS} points per call"
+            )
+        models = self._camera_models(observation)
+        if not models:
+            return MotionOutcome(
+                chunk=None, tool_result="locate is unavailable: no camera calibration."
+            )
+
+        def ray(entry: Mapping[str, Any], camera: str, u: str, v: str):
+            name = entry.get(camera)
+            if name not in models:
+                raise ValueError(f"unknown camera {name!r}; cameras: {', '.join(models)}")
+            pixel = []
+            for key in (u, v):
+                value = entry.get(key)
+                if isinstance(value, bool) or not isinstance(value, (int, float)):
+                    raise ValueError(f"{key!r} must be a number")
+                pixel.append(float(value))
+            height, width = np.asarray(observation.images[name]).shape[:2]
+            if not (0 <= pixel[0] <= width and 0 <= pixel[1] <= height):
+                raise ValueError(
+                    f"pixel ({pixel[0]:g}, {pixel[1]:g}) is outside '{name}' ({width}x{height})"
+                )
+            K, T = models[name]
+            return geometry.pixel_ray(K, T, pixel[0], pixel[1])
+
+        lines = []
+        for index, entry in enumerate(points, start=1):
+            if not isinstance(entry, Mapping):
+                return self._repair(f"locate point {index} must be an object")
+            label = str(entry.get("label") or f"point {index}")
+            try:
+                first = ray(entry, "camera", "u", "v")
+                if entry.get("camera_b") is not None:
+                    if entry.get("camera_b") == entry.get("camera"):
+                        raise ValueError("camera_b must be a different camera")
+                    found = geometry.triangulate(first, ray(entry, "camera_b", "u_b", "v_b"))
+                    if found is None:
+                        lines.append(f"{label}: the two lines of sight do not meet; no position.")
+                        continue
+                    position, gap = found
+                    verdict = (
+                        ""
+                        if gap <= realtime.LOCATE_MAX_GAP_M
+                        else " The pixels are probably not the same physical point: "
+                        "do not rely on this position."
+                    )
+                    lines.append(
+                        f"{label}: x={position[0]:.4f}, y={position[1]:.4f}, z={position[2]:.4f} "
+                        f"(two views; lines of sight pass {gap * 1000:.0f} mm apart).{verdict}"
+                    )
+                    continue
+                z = entry.get("z", pose.TABLE_SURFACE_Z)
+                if isinstance(z, bool) or not isinstance(z, (int, float)):
+                    raise ValueError("'z' must be a number")
+                position = geometry.on_plane(first, float(z))
+                if position is None:
+                    lines.append(f"{label}: the line of sight does not reach z={float(z):.3f}.")
+                else:
+                    lines.append(
+                        f"{label}: x={position[0]:.4f}, y={position[1]:.4f} if it is at "
+                        f"z={float(z):.3f} (one view, on that horizontal plane)."
+                    )
+            except ValueError as error:
+                return self._repair(f"locate {label}: {error}")
+        self._locate_calls += 1
+        return MotionOutcome(chunk=None, tool_result="\n".join(lines))
+
     def _observation_message(self, observation: Observation) -> dict[str, Any]:
+        extra = []
+        if self._rt.overlay:
+            observation, text = self._overlay(observation)
+            if text:
+                extra.append(text)
+        elif self._rt.locate:
+            sizes = ", ".join(
+                f"'{name}' {np.asarray(image).shape[1]}x{np.asarray(image).shape[0]}"
+                for name, image in observation.images.items()
+            )
+            extra.append(f"Image sizes (width x height): {sizes}")
+        if self._rt.grasp_check:
+            gap = self._finger_gap_text()
+            if gap:
+                extra.append(gap)
         message = super()._observation_message(observation)
+        for text in extra:
+            message["content"][0]["text"] += "\n" + text
         arrival = self._arrival_text(observation)
         if arrival:
             message["content"][0]["text"] += "\n" + arrival
@@ -337,6 +508,7 @@ class EefAgentPolicy(JointAgentPolicy):
             name == self.motion_tool_name
             or (self._rt.skills and name in realtime.SKILL_NAMES)
             or (self._rt.free and name in realtime.FREE_NAMES)
+            or (self._rt.locate and name == realtime.LOCATE_NAME)
         )
 
     def act(self, observation: Observation) -> ActionChunk:
@@ -373,8 +545,25 @@ class EefAgentPolicy(JointAgentPolicy):
                     if opening < realtime.EMPTY_FINGER_OPENING_M:
                         stop = f"the {arm} jaws closed completely, so nothing is held"
                         break
+            if self._rt.grasp_check and self._finger_opening is not None:
+                lost = None
+                for arm in sorted(self._closed_arms):
+                    if float(item["targets"].get(f"{arm}_gripper", 0.0)) > _CLOSED_COMMAND:
+                        continue  # this step opens the jaws anyway
+                    opening = self._finger_opening(arm)
+                    if opening is not None and opening < realtime.EMPTY_FINGER_OPENING_M:
+                        lost = arm
+                        break
+                if lost is not None:
+                    self._closed_arms.discard(lost)
+                    stop = (
+                        f"the {lost} jaws are closed completely (finger gap 0.0 mm), "
+                        "so nothing is held"
+                    )
+                    break
             outcome = self._single_motion({"targets": item["targets"]}, observation)
             if outcome.chunk is not None:
+                self._note_gripper_commands(item["targets"])
                 self._queue.pop(0)
                 trace = outcome.chunk.meta["trace"]
                 trace["local"] = True
@@ -435,6 +624,8 @@ class EefAgentPolicy(JointAgentPolicy):
         arguments: Mapping[str, Any],
         observation: Observation,
     ) -> MotionOutcome:
+        if name == realtime.LOCATE_NAME and self._rt.locate:
+            return self._locate(arguments, observation)
         if name in realtime.FREE_NAMES and self._rt.free:
             targets, error = realtime.free_targets(
                 name, arguments, self._measured_values(observation, str(arguments.get("arm")))
@@ -482,6 +673,17 @@ class EefAgentPolicy(JointAgentPolicy):
             return self._start_sequence(steps, observation, source="waypoints")
         return self._single_motion(arguments, observation)
 
+    def _note_gripper_commands(self, targets: Mapping[str, Any]) -> None:
+        """Remember which arms were last told to close, for the grasp check."""
+        for arm in pose.ARMS:
+            value = targets.get(f"{arm}_gripper")
+            if value is None:
+                continue
+            if float(value) <= _CLOSED_COMMAND:
+                self._closed_arms.add(arm)
+            else:
+                self._closed_arms.discard(arm)
+
     def _start_sequence(
         self,
         steps: list[dict[str, Any]],
@@ -499,6 +701,7 @@ class EefAgentPolicy(JointAgentPolicy):
         outcome = self._single_motion({"targets": first["targets"]}, observation)
         if outcome.chunk is None:
             return outcome
+        self._note_gripper_commands(first["targets"])
         self._queue = [dict(step) for step in rest]
         self._queue_total = len(steps)
         self._queue_source = source

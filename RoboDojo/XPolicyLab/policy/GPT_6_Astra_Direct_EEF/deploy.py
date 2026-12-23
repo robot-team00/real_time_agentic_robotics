@@ -56,6 +56,25 @@ def _finger_opening(task_env: Any):
     return opening
 
 
+def _cameras(task_env: Any):
+    """Calibration of every camera: name -> (3x3 intrinsics, 4x4 camera-to-world)."""
+    manager = getattr(task_env, "camera_manager", None)
+
+    def cameras() -> dict[str, tuple[Any, Any]]:
+        if manager is None:
+            return {}
+        env_idx = int(getattr(task_env, "env_idx", 0))
+        return {
+            name: (
+                manager.get_camera_intrinsics(index, env_idx),
+                manager.get_camera_extrinsics(index, env_idx),
+            )
+            for index, name in enumerate(manager.camera_names[env_idx])
+        }
+
+    return cameras
+
+
 def _policy_factory(*, action_spec, env, task_env):
     return EefAgentPolicy(
         action_spec=replace(
@@ -64,6 +83,7 @@ def _policy_factory(*, action_spec, env, task_env):
         env=env,
         planner=_planner(task_env),
         finger_opening=_finger_opening(task_env),
+        cameras=_cameras(task_env),
     )
 
 
