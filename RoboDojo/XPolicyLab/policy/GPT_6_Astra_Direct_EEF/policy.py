@@ -94,6 +94,7 @@ class EefAgentPolicy(JointAgentPolicy):
         # of them off the tools and the system message are the stock ones.
         self._rt = realtime.Settings(
             waypoints=_optional_int(env, "L4_INSPECT_RT_WAYPOINTS", 0),
+            waypoints_free=_optional_bool(env, "L4_INSPECT_RT_WAYPOINTS_FREE", False),
             note=_optional_bool(env, "L4_INSPECT_RT_NOTE", True),
             predict=_optional_bool(env, "L4_INSPECT_RT_PREDICT", False),
             skills=_optional_bool(env, "L4_INSPECT_RT_SKILLS", False),
@@ -468,6 +469,15 @@ class EefAgentPolicy(JointAgentPolicy):
                 _, error = self._parse_targets(entry)
                 if error:
                     return self._repair(f"waypoint {index}: {error}")
+            if self._rt.waypoints_free and len(raw) > 1:
+                for index, entry in enumerate(raw, start=1):
+                    if any(str(key).endswith("_gripper") for key in entry):
+                        return self._repair(
+                            f"waypoint {index} moves a gripper, but a sequence of waypoints is "
+                            "for free-space motion only. Send the free-space part alone, and "
+                            "move the gripper in a call with a single waypoint so that you see "
+                            "the result before going on."
+                        )
             steps = [{"targets": dict(entry), "label": "waypoint"} for entry in raw]
             return self._start_sequence(steps, observation, source="waypoints")
         return self._single_motion(arguments, observation)

@@ -134,6 +134,7 @@ Planner overrides (environment):
 | `L4_INSPECT_MODEL` | planner default | override the model id |
 | `L4_INSPECT_MAX_LLM_CALLS` | `100` | per-episode call budget |
 | `L4_INSPECT_RT_WAYPOINTS` | `0` (off) | real-time variant (`realtime.py`): `move_eef` takes up to this many waypoints per call, played without a model call in between |
+| `L4_INSPECT_RT_WAYPOINTS_FREE` | `0` | with waypoints on, `1` keeps sequences to free-space motion: a call with more than one waypoint may not move a gripper, and the prompt keeps contact-rich work to one motion per call |
 | `L4_INSPECT_RT_NOTE` | `1` | `0` removes the `note` field from `move_eef` |
 | `L4_INSPECT_RT_PREDICT` | `0` | `1` adds the prediction paragraph to the system message and an `expect` field |
 | `L4_INSPECT_RT_SKILLS` | `0` | `1` adds the tools `grasp` and `place`, whose contact phase runs locally without a model call |

@@ -8,6 +8,11 @@ thinking to, so they cannot change between calls.
 ``L4_INSPECT_RT_WAYPOINTS=N``  move_eef takes up to N waypoints in one call. They
     are played in order with no model call in between; each is planned from the
     pose the robot actually reached.
+``L4_INSPECT_RT_WAYPOINTS_FREE=1``  with waypoints on: a sequence is for motion
+    through free space only. A call with more than one waypoint may not move a
+    gripper, and the prompt keeps contact-rich work (the approach onto an
+    object, closing, insertion, release) to one motion per call, as in the
+    stock agent.
 ``L4_INSPECT_RT_NOTE=0``       move_eef has no ``note`` field. Unnamed dimensions
     already hold their value in the stock agent, so the note is what is left of
     the tool call's output.
@@ -58,6 +63,7 @@ _DEFAULT_RETREAT_M = 0.08
 @dataclass(frozen=True)
 class Settings:
     waypoints: int = 0
+    waypoints_free: bool = False
     note: bool = True
     predict: bool = False
     skills: bool = False
@@ -67,6 +73,8 @@ class Settings:
     def problem(self) -> str | None:
         if not 0 <= self.waypoints <= _MAX_WAYPOINTS:
             return f"L4_INSPECT_RT_WAYPOINTS must be 0 (off) to {_MAX_WAYPOINTS}"
+        if self.waypoints_free and not self.waypoints:
+            return "L4_INSPECT_RT_WAYPOINTS_FREE needs L4_INSPECT_RT_WAYPOINTS"
         if not np.isfinite(self.guard_mm) or self.guard_mm <= 0.0:
             return "L4_INSPECT_RT_GUARD_MM must be finite and > 0"
         return None
@@ -78,6 +86,7 @@ class Settings:
     def as_record(self) -> dict[str, Any]:
         return {
             "waypoints": self.waypoints,
+            "waypoints_free": self.waypoints_free,
             "note": self.note,
             "predict": self.predict,
             "skills": self.skills,
@@ -130,6 +139,12 @@ def tools(
             f"ends more than {settings.guard_mm:g} mm from a waypoint, and the next "
             "observation says where it stopped."
         )
+        if settings.waypoints_free:
+            description += (
+                " More than one waypoint in a call is for motion through free space "
+                "only: such a call may not name a gripper dimension. Move a gripper, "
+                "and do anything in contact, in a call with a single waypoint."
+            )
     if settings.predict:
         properties["expect"] = {
             "type": "string",
@@ -306,7 +321,23 @@ def system_text(settings: Settings) -> str:
         "travelled. Decide quickly and make every call carry as much of the task as "
         "you can foresee."
     ]
-    if settings.waypoints:
+    if settings.waypoints and settings.waypoints_free:
+        parts.append(
+            "Two kinds of motion, two kinds of call. Through free space, where "
+            "nothing is touched and a centimetre does not matter (travel across the "
+            "table, rising clear, carrying a held object to above its goal, turning "
+            f"the tool in the air, moving an arm for a view), put up to {settings.waypoints} "
+            "waypoints into one move_eef call: they are played back to back with no "
+            "call in between, so foresee the whole free-space leg and send it at once. "
+            "Contact-rich work is done one motion per call, looking at the result "
+            "before the next: the last centimetres onto an object, closing the jaws, "
+            "checking that the grasp holds, aligning over a hole or socket, inserting, "
+            "pressing and releasing. A call with more than one waypoint cannot move a "
+            "gripper. End a free-space leg a few centimetres short of contact, then "
+            "continue with single motions. Never carry on from a grasp you have not "
+            "seen hold."
+        )
+    elif settings.waypoints:
         parts.append(
             f"move_eef takes up to {settings.waypoints} waypoints per call, played back "
             "to back with no call in between. Put the whole motion you can foresee into "

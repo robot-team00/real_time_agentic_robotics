@@ -156,6 +156,7 @@ class VariantTest(unittest.TestCase):
             record,
             {
                 "waypoints": 0,
+                "waypoints_free": False,
                 "note": True,
                 "predict": False,
                 "skills": False,
@@ -344,6 +345,33 @@ class VariantTest(unittest.TestCase):
         self.assertEqual(sorted(targets), ["left_x", "left_z"])
         self.assertAlmostEqual(targets["left_x"], 0.25)
         self.assertAlmostEqual(targets["left_z"], 1.0)
+
+    def test_free_space_waypoints_cannot_move_a_gripper(self) -> None:
+        policy = self.start(
+            moves=1, L4_INSPECT_RT_WAYPOINTS="4", L4_INSPECT_RT_WAYPOINTS_FREE="1"
+        )
+        self.assertIn("free space", policy._tools[0]["function"]["description"])
+        self.assertIn("Two kinds of motion", policy._system_message())
+        observation = self.world.observation()
+        outcome = policy._handle_motion(
+            "move_eef",
+            {"waypoints": [{"right_z": 0.95}, {"right_gripper": 0.0}], "note": "x"},
+            observation,
+        )
+        self.assertIsNone(outcome.chunk)
+        self.assertTrue(outcome.repairable)
+        self.assertIn("waypoint 2 moves a gripper", outcome.tool_result)
+        outcome = policy._handle_motion(
+            "move_eef", {"waypoints": [{"right_gripper": 0.0}], "note": "x"}, observation
+        )
+        self.assertIsNotNone(outcome.chunk)
+        # The stand-in's two z waypoints are free-space motion and still play locally.
+        policy = self.start(
+            moves=1, L4_INSPECT_RT_WAYPOINTS="4", L4_INSPECT_RT_WAYPOINTS_FREE="1"
+        )
+        chunks = self.run_episode(policy)
+        self.assertEqual([bool(c.get("local")) for c in chunks[:2]], [False, True])
+        self.assert_history_was_only_appended_to()
 
     def test_settings_out_of_range_are_refused(self) -> None:
         with self.assertRaises(eef.InfrastructureFailure):
