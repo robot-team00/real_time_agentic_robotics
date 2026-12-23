@@ -213,14 +213,24 @@ def _start_realtime(task_env: Any, settings: dict[str, Any], control_hz: float) 
 
 
 def _wait_in_realtime(
-    task_env: Any, hold: Mapping[str, Any], seconds: float, settings: dict[str, Any]
+    task_env: Any,
+    hold: Mapping[str, Any],
+    seconds: float,
+    settings: dict[str, Any],
+    on_step: Any = None,
 ) -> int:
-    """Let the world run for the time the agent took, the robot holding its command."""
+    """Let the world run for the time the agent took, the robot holding its command.
+
+    ``on_step`` runs after every step: with L4_INSPECT_REALTIME_VIDEO=1 it reads the
+    cameras, which is what appends a frame to RoboDojo's video.
+    """
     steps = int(round(seconds * settings["control_hz"] * settings["factor"]))
     played = 0
     for index in range(steps):
         task_env.take_action(dict(hold))
         played += 1
+        if on_step is not None:
+            on_step()
         # The end check computes the reward: once a simulated second is enough.
         if (index + 1) % 25 == 0 and task_env.is_episode_end():
             break
@@ -718,7 +728,12 @@ def eval_one_episode(
                 if hold_action is None:
                     hold_action = _state_dict_from_vector(_vector_from_state(observation.state))
                 wait_clock = time.monotonic()
-                wait_steps = _wait_in_realtime(TASK_ENV, hold_action, act_s, realtime)
+                wait_video = None
+                if str(env.get("L4_INSPECT_REALTIME_VIDEO", "0")).strip().lower() in ("1", "true", "yes"):
+                    wait_video = lambda: _observation(TASK_ENV, observation.step)  # noqa: E731
+                wait_steps = _wait_in_realtime(
+                    TASK_ENV, hold_action, act_s, realtime, on_step=wait_video
+                )
                 wait_s = time.monotonic() - wait_clock
             execution_frame_start = video_frame_counts(TASK_ENV)
             env_step_start = env_step(TASK_ENV)

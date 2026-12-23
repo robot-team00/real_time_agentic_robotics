@@ -146,6 +146,7 @@ Planner overrides (environment):
 | `L4_INSPECT_REALTIME` | `0` | `1` runs the real-time clock: the time the agent takes to decide (model calls, planning) is charged to the episode by stepping the simulator with the robot holding its command, and the step limit becomes a time budget |
 | `L4_INSPECT_REALTIME_FACTOR` | `1.0` | control steps charged per second of deciding, as a fraction of the control rate (1.0 is true real time) |
 | `L4_INSPECT_REALTIME_BUDGET_S` | the task's step limit, read as seconds | time budget of a real-time episode |
+| `L4_INSPECT_REALTIME_VIDEO` | `0` | `1` records a video frame on every step of a real-time wait, so the video plays the whole episode at true speed (slower to simulate: each wait step is rendered) |
 | `L4_INSPECT_DEPTH` | `off` | must stay `off` or unset |
 
 ## Notes
