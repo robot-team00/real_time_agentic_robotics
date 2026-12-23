@@ -143,6 +143,9 @@ Planner overrides (environment):
 | `L4_INSPECT_RT_LOCATE` | `0` | `1` adds the tool `locate`: pixels of the latest images to world positions, by two-view triangulation or on a horizontal plane; RGB and calibration only, no robot motion |
 | `L4_INSPECT_RT_GRASP_CHECK` | `0` | `1` reports the measured finger gap in every observation and stops a waypoint sequence when closed jaws hold nothing |
 | `L4_INSPECT_RT_GUARD_MM` | `25` | a local sequence stops when a step ends farther than this from its target |
+| `L4_INSPECT_REALTIME` | `0` | `1` runs the real-time clock: the time the agent takes to decide (model calls, planning) is charged to the episode by stepping the simulator with the robot holding its command, and the step limit becomes a time budget |
+| `L4_INSPECT_REALTIME_FACTOR` | `1.0` | control steps charged per second of deciding, as a fraction of the control rate (1.0 is true real time) |
+| `L4_INSPECT_REALTIME_BUDGET_S` | the task's step limit, read as seconds | time budget of a real-time episode |
 | `L4_INSPECT_DEPTH` | `off` | must stay `off` or unset |
 
 ## Notes

@@ -27,3 +27,4 @@ __pycache__/
 *.log
 # audit files the Isaac Sim 6.1 port writes into the working directory when ROBODOJO_FAIL_FAST=1
 validation61/
+/scratch/

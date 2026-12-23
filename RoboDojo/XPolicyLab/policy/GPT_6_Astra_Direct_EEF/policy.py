@@ -224,6 +224,28 @@ class EefAgentPolicy(JointAgentPolicy):
             "small correction is cheap and a long reach is not."
             f"\n\nEmbodiment notes:\n{self.action_spec.docs.strip()}"
             + realtime.system_text(self._rt)
+            + self._realtime_clock_text()
+        )
+
+    def _realtime_clock_text(self) -> str:
+        """What the model is told when the world keeps running while it thinks."""
+        if str(self._env.get("L4_INSPECT_REALTIME", "0")).strip().lower() not in (
+            "1",
+            "true",
+            "yes",
+        ):
+            return ""
+        hz = float(self.action_spec.control_hz) * float(
+            self._env.get("L4_INSPECT_REALTIME_FACTOR", "1.0")
+        )
+        return (
+            "\n\nReal-time clock: the world does not pause while you think. The env "
+            "steps remaining are a time budget, and every second you take to answer "
+            f"spends {hz:g} of them with the robot holding still, exactly as a second "
+            "of motion does. Anything that is moving, slipping or falling keeps doing "
+            "so while you think, and the images you are answering are that much older "
+            "when your motion starts. Thinking is by far the largest cost: decide "
+            "quickly, and never spend a call on something you could have foreseen."
         )
 
     # ------------------------------------------------------------------ #

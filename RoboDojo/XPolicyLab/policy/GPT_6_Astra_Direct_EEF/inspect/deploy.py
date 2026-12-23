@@ -22,6 +22,8 @@ from .policy import (
     InfrastructureFailure,
     JointAgentPolicy,
     RoboDojoActionSpec,
+    _state_dict_from_vector,
+    _vector_from_state,
     validate_rgb_only_depth,
 )
 from .probe import probe_joint_directions
@@ -167,6 +169,62 @@ def _observation(task_env: Any, policy_step: int) -> Observation:
         remaining_steps=_remaining_env_steps(task_env),
         extra=extra,
     )
+
+
+def realtime_settings(env: Mapping[str, str]) -> dict[str, Any] | None:
+    """The real-time clock, or None when the simulator pauses while the model thinks.
+
+    ``L4_INSPECT_REALTIME=1`` charges the time the agent spends deciding (model
+    calls and motion planning) to the episode: for every second of it the
+    simulator is stepped ``control_hz * factor`` times with the robot holding
+    its last command. The step limit then becomes a time budget in control
+    steps, ``L4_INSPECT_REALTIME_BUDGET_S`` seconds, by default one second per
+    step the task allows (25 times the task's own limit at 25 Hz).
+    """
+    if str(env.get("L4_INSPECT_REALTIME", "0")).strip().lower() not in ("1", "true", "yes"):
+        return None
+    factor = float(env.get("L4_INSPECT_REALTIME_FACTOR", "1.0"))
+    if not np.isfinite(factor) or factor <= 0.0:
+        raise InfrastructureFailure("L4_INSPECT_REALTIME_FACTOR must be finite and > 0")
+    budget = env.get("L4_INSPECT_REALTIME_BUDGET_S")
+    budget_s = float(budget) if budget not in (None, "") else None
+    if budget_s is not None and (not np.isfinite(budget_s) or budget_s <= 0.0):
+        raise InfrastructureFailure("L4_INSPECT_REALTIME_BUDGET_S must be finite and > 0")
+    return {"factor": factor, "budget_s": budget_s}
+
+
+def _start_realtime(task_env: Any, settings: dict[str, Any], control_hz: float) -> None:
+    """Turn the task's step limit into the time budget, counted in control steps."""
+    native = int(task_env.step_lim)
+    budget_s = settings["budget_s"] if settings["budget_s"] is not None else float(native)
+    settings.update(
+        native_step_limit=native,
+        budget_s=budget_s,
+        control_hz=float(control_hz),
+        step_limit=int(round(budget_s * control_hz)),
+    )
+    task_env.step_lim = settings["step_limit"]
+    print(
+        f"[L4 inspect] real-time clock x{settings['factor']:g}: time budget "
+        f"{budget_s:g} s = {settings['step_limit']} control steps "
+        f"(the task's own limit is {native} steps)",
+        flush=True,
+    )
+
+
+def _wait_in_realtime(
+    task_env: Any, hold: Mapping[str, Any], seconds: float, settings: dict[str, Any]
+) -> int:
+    """Let the world run for the time the agent took, the robot holding its command."""
+    steps = int(round(seconds * settings["control_hz"] * settings["factor"]))
+    played = 0
+    for index in range(steps):
+        task_env.take_action(dict(hold))
+        played += 1
+        # The end check computes the reward: once a simulated second is enough.
+        if (index + 1) % 25 == 0 and task_env.is_episode_end():
+            break
+    return played
 
 
 def _remaining_env_steps(task_env: Any) -> int | None:
@@ -546,6 +604,8 @@ def eval_one_episode(
     turns: list[dict[str, Any]] = []
     instruction: str | None = None
     recorder: LiveFrameRecorder | None = None
+    realtime: dict[str, Any] | None = None
+    hold_action: dict[str, Any] | None = None
 
     def flush_transcript() -> None:
         """Publish the transcript mid-episode so the console can follow along.
@@ -591,6 +651,9 @@ def eval_one_episode(
                 task_env=TASK_ENV,
             )
         )
+        realtime = realtime_settings(env)
+        if realtime is not None:
+            _start_realtime(TASK_ENV, realtime, float(action_spec.control_hz))
         while not TASK_ENV.is_episode_end():
             observation_frame_start = video_frame_counts(TASK_ENV)
             # Wall-clock times of the turn's three parts, for the latency accounting.
@@ -647,6 +710,16 @@ def eval_one_episode(
                 if hasattr(policy, "transcript") and policy.transcript() is not None
                 else []
             )
+            # Real time: the world ran on while the agent decided. The robot held
+            # its last command, or the pose it started in before the first one.
+            wait_steps = 0
+            wait_s = 0.0
+            if realtime is not None:
+                if hold_action is None:
+                    hold_action = _state_dict_from_vector(_vector_from_state(observation.state))
+                wait_clock = time.monotonic()
+                wait_steps = _wait_in_realtime(TASK_ENV, hold_action, act_s, realtime)
+                wait_s = time.monotonic() - wait_clock
             execution_frame_start = video_frame_counts(TASK_ENV)
             env_step_start = env_step(TASK_ENV)
             played = 0
@@ -654,6 +727,7 @@ def eval_one_episode(
             execute_clock = time.monotonic()
             for action in chunk.actions:
                 TASK_ENV.take_action(dict(action.data))
+                hold_action = dict(action.data)
                 played += 1
                 # RoboDojo appends the official mp4 only inside get_obs. Flush
                 # after every waypoint so interpolated motion is visible.
@@ -687,6 +761,10 @@ def eval_one_episode(
                         "observe_s": observe_s,
                         "act_s": act_s,
                         "execute_s": execute_s,
+                        # Real time only: control steps the world ran while the
+                        # agent decided, and what simulating them cost.
+                        "wait_steps": wait_steps,
+                        "wait_s": wait_s,
                     },
                     "execution": {
                         "env_step_start": env_step_start,
