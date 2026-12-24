@@ -731,8 +731,11 @@ def eval_one_episode(
                 wait_video = None
                 if str(env.get("L4_INSPECT_REALTIME_VIDEO", "0")).strip().lower() in ("1", "true", "yes"):
                     wait_video = lambda: _observation(TASK_ENV, observation.step)  # noqa: E731
+                # A policy that overlaps its thinking with motion says itself
+                # how much of this decision is still to be waited for.
+                charge_s = float(chunk.meta.get("realtime_charge_s", act_s))
                 wait_steps = _wait_in_realtime(
-                    TASK_ENV, hold_action, act_s, realtime, on_step=wait_video
+                    TASK_ENV, hold_action, charge_s, realtime, on_step=wait_video
                 )
                 wait_s = time.monotonic() - wait_clock
             execution_frame_start = video_frame_counts(TASK_ENV)

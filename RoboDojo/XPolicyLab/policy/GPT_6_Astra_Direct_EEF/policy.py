@@ -107,6 +107,8 @@ class EefAgentPolicy(JointAgentPolicy):
             overlay=_optional_bool(env, "L4_INSPECT_RT_OVERLAY", False),
             locate=_optional_bool(env, "L4_INSPECT_RT_LOCATE", False),
             grasp_check=_optional_bool(env, "L4_INSPECT_RT_GRASP_CHECK", False),
+            pace=_optional_bool(env, "L4_INSPECT_RT_PACE", False),
+            ahead=_optional_bool(env, "L4_INSPECT_RT_AHEAD", False),
             guard_mm=_optional_float(env, "L4_INSPECT_RT_GUARD_MM", 25.0),
         )
         problem = self._rt.problem()
@@ -150,6 +152,14 @@ class EefAgentPolicy(JointAgentPolicy):
         self._closed_arms: set[str] = set()
         self._locate_calls = 0
         self._planner_s = 0.0
+        # Self-paced thinking: the effort the conversation is at, and the one the
+        # model asked for with its last motion.
+        self._effort_base = str(getattr(self._client, "reasoning_effort", "") or "medium")
+        self._effort_now = self._effort_base
+        self._effort_wanted = self._effort_base
+        # Planning ahead: the reply already asked for while a motion plays.
+        self._ahead: dict[str, Any] | None = None
+        self._sequence_stopped = False
         super().reset()
 
     # ------------------------------------------------------------------ #
@@ -539,10 +549,122 @@ class EefAgentPolicy(JointAgentPolicy):
         if chunk is not None:
             return chunk
         self._reported = ""
-        chunk = super().act(observation)
+        started = time.monotonic()
+        chunk = None
+        waited_s = 0.0
+        unseen: dict[str, Any] | None = None
+        ahead, self._ahead = self._ahead, None
+        if ahead is not None:
+            record = ahead["record"]
+            refuted = self._ahead_refuted(ahead, observation)
+            if refuted is None:
+                # The reply was asked for when the motion started. Of its latency
+                # only what the motion did not cover is still to be waited for.
+                elapsed_s = 0.0
+                if ahead["remaining"] is not None and observation.remaining_steps is not None:
+                    elapsed_s = (
+                        ahead["remaining"] - observation.remaining_steps
+                    ) / float(self.action_spec.control_hz)
+                waited_s = max(0.0, float(record["latency_s"]) - max(0.0, elapsed_s))
+                record["ahead"] = "used"
+                record["ahead_overlap_s"] = float(record["latency_s"]) - waited_s
+                record["policy_step_used"] = int(observation.step)
+                self._sequence_stopped = False
+                # Rendered before the next motion is planned: the arrival report
+                # in it is about the motion that has just ended. The model sees
+                # it with the request made below.
+                unseen = self._observation_message(observation)
+                chunk = super().act(
+                    observation,
+                    user_turn=ahead["user_turn"],
+                    answered=(ahead["response"], record),
+                )
+            else:
+                record["ahead"] = "dropped"
+                record["validation_error"] = f"planned ahead, dropped: {refuted}"
+                self._effort_now = ahead["effort_before"]
+                self._effort_wanted = ahead["effort_wanted_before"]
+        if chunk is None:
+            self._sequence_stopped = False
+            chunk = super().act(observation)
         if self._reported and isinstance(chunk.meta.get("trace"), dict):
             chunk.meta["trace"]["local_report"] = self._reported
+        if self._rt.ahead:
+            # What the real-time clock charges for this decision: the time spent
+            # here plus the part of an earlier reply that was still outstanding.
+            # The request made below runs while the motion plays, so it is not
+            # charged now.
+            charge_s = (time.monotonic() - started) + waited_s
+            chunk.meta["realtime_charge_s"] = charge_s
+            moving = isinstance(chunk.meta.get("trace"), dict) and not any(
+                action.meta.get("request_stop") for action in chunk.actions
+            )
+            if moving:
+                self._ask_ahead(observation, charge_s, unseen)
         return chunk
+
+    def _after_user_turn(self) -> list[dict[str, Any]]:
+        """An effort change, when the model asked for another pace."""
+        if not self._rt.pace or self._effort_wanted == self._effort_now:
+            return []
+        self._effort_now = self._effort_wanted
+        return [{"role": "system", "effort": self._effort_now}]
+
+    def _ask_ahead(
+        self, observation: Observation, charge_s: float, unseen: dict[str, Any] | None
+    ) -> None:
+        """Ask for the motion after the one just accepted, while that one plays."""
+        if self._calls >= self._max_llm_calls - 1:
+            return
+        effort_before, wanted_before = self._effort_now, self._effort_wanted
+        if unseen is not None:
+            # The model has not seen this observation yet: the motion now starting
+            # was itself planned ahead.
+            user = unseen
+            user["content"][0]["text"] += "\n\n" + realtime.AHEAD_TEXT
+        else:
+            user = {"role": "user", "content": [{"type": "text", "text": realtime.AHEAD_TEXT}]}
+        user_turn = [user, *self._after_user_turn()]
+        started = time.monotonic()
+        response = self._client.complete([*self._messages, *user_turn], self._tools)
+        latency_s = time.monotonic() - started
+        self._calls += 1
+        record = self._record_turn(
+            response, policy_step=observation.step, repair_attempt=0, latency_s=latency_s
+        )
+        record["ahead"] = "pending"
+        remaining = observation.remaining_steps
+        if remaining is not None:
+            # The request leaves when this decision's own wait is over.
+            remaining -= int(round(charge_s * float(self.action_spec.control_hz)))
+        self._ahead = {
+            "user_turn": user_turn,
+            "response": response,
+            "record": record,
+            "remaining": remaining,
+            "effort_before": effort_before,
+            "effort_wanted_before": wanted_before,
+        }
+
+    def _ahead_refuted(self, ahead: Mapping[str, Any], observation: Observation) -> str | None:
+        """Why a reply planned ahead may not be played, or None when it may."""
+        response = ahead["response"]
+        if isinstance(response.get("refusal"), Mapping):
+            return "the model refused"
+        calls = (response["choices"][0]["message"].get("tool_calls")) or []
+        if len(calls) != 1 or calls[0]["function"]["name"] != "move_eef":
+            return "the answer was not a single move_eef call"
+        if self._sequence_stopped:
+            return "the motion stopped early"
+        missed = self._queue_guard(observation)
+        if missed:
+            return missed
+        if self._finger_opening is not None:
+            for arm in sorted(self._closed_arms):
+                opening = self._finger_opening(arm)
+                if opening is not None and opening < realtime.EMPTY_FINGER_OPENING_M:
+                    return f"the {arm} jaws are closed on nothing"
+        return None
 
     def _next_queued_chunk(self, observation: Observation) -> ActionChunk | None:
         if not self._queue:
@@ -614,6 +736,7 @@ class EefAgentPolicy(JointAgentPolicy):
             )
         dropped = len(self._queue)
         self._queue = []
+        self._sequence_stopped = True
         self._local_report.append(
             f"the sequence stopped because {stop}; its last {dropped} step(s) were not executed."
         )
@@ -646,6 +769,16 @@ class EefAgentPolicy(JointAgentPolicy):
         arguments: Mapping[str, Any],
         observation: Observation,
     ) -> MotionOutcome:
+        if self._rt.pace and name == "move_eef":
+            arguments = dict(arguments)
+            pace = arguments.pop(realtime.PACE_FIELD, None)
+            if pace not in realtime.PACE_LEVELS:
+                return self._repair(
+                    f"'{realtime.PACE_FIELD}' must be one of {list(realtime.PACE_LEVELS)}"
+                )
+            self._effort_wanted = (
+                realtime.PACE_ROUTINE_EFFORT if pace == "routine" else self._effort_base
+            )
         if name == realtime.LOCATE_NAME and self._rt.locate:
             return self._locate(arguments, observation)
         if name in realtime.FREE_NAMES and self._rt.free:

@@ -139,6 +139,9 @@ def _block_tokens(block: dict[str, Any]) -> int:
     return max(1, len(_canonical(block)) // 4)
 
 
+EFFORT_CHANGE_BETA = "mid-conversation-output-config-2026-07-01"
+
+
 def _prefix_hash(request: dict[str, Any], message_index: int, block_index: int) -> str:
     """What a thinking block is bound to: system, tools and everything before it.
 
@@ -238,6 +241,25 @@ class FakeClaude:
         messages = request.get("messages")
         if not isinstance(messages, list) or not messages:
             raise bad("messages: at least one message is required")
+        # Per-message effort (beta): an empty system message that carries only an
+        # effort level. It is checked here and then left out of the turn checks.
+        beta = EFFORT_CHANGE_BETA in (request.get("_betas") or "")
+        for index, message in enumerate(messages):
+            if message.get("role") != "system":
+                continue
+            if not beta or "output_config" not in message:
+                raise bad(
+                    f"messages.{index}.output_config: Extra inputs are not permitted"
+                    if "output_config" in message
+                    else f"messages.{index}.role: Input should be 'user' or 'assistant'"
+                )
+            if _blocks(message.get("content")):
+                raise bad(f"messages.{index}: an effort change carries no content")
+            if (message["output_config"] or {}).get("effort") not in EFFORT_LEVELS:
+                raise bad(f"messages.{index}.output_config.effort: not an effort level")
+            if index == 0:
+                raise bad("messages.0: the first message must use the user role")
+        messages = [message for message in messages if message.get("role") != "system"]
         if messages[0].get("role") != "user":
             raise bad("messages.0: the first message must use the user role")
         if messages[-1].get("role") != "user":
@@ -510,6 +532,8 @@ class FakeClaude:
                 arguments = {"targets": {found[0]: round(value + step, 4)}}
             if "note" in properties or not properties:
                 arguments["note"] = "Scripted stand-in, no model: one small move."
+            if "next_step" in properties:
+                arguments["next_step"] = "routine" if moved % 2 == 0 else "careful"
             if "expect" in properties:
                 arguments["expect"] = "Scripted stand-in: the hand ends where it was sent."
         else:
@@ -720,6 +744,7 @@ def _handler(fake: FakeClaude) -> type[BaseHTTPRequestHandler]:
                 return
             try:
                 request = json.loads(raw)
+                request["_betas"] = self.headers.get("anthropic-beta") or ""
                 message = fake.answer(request, self._key(), len(raw))
             except ApiError as error:
                 self._send_json(error.status, {"type": "error", "error": {

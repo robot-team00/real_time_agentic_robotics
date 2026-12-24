@@ -1384,29 +1384,52 @@ class JointAgentPolicy:
             list(state), [float(value) for value in state.values()], instruction
         )
 
-    def act(self, observation: Observation) -> ActionChunk:
-        if self._calls >= self._max_llm_calls:
+    def _after_user_turn(self) -> list[dict[str, Any]]:
+        """Messages that follow a new user turn before the model answers it."""
+        return []
+
+    def act(
+        self,
+        observation: Observation,
+        *,
+        user_turn: list[dict[str, Any]] | None = None,
+        answered: tuple[dict[str, Any], dict[str, Any]] | None = None,
+    ) -> ActionChunk:
+        """Ask the model for the next motion.
+
+        ``user_turn`` replaces the observation message, and ``answered`` is the
+        reply to it with its transcript record, when the call was made ahead of
+        time (the EEF layer's planning ahead).
+        """
+        if answered is None and self._calls >= self._max_llm_calls:
             return self._give_up_chunk("LLM call budget exhausted", observation)
         self.prepare(observation)
-        self._messages.append(self._observation_message(observation))
+        if user_turn is None:
+            self._messages.append(self._observation_message(observation))
+            self._messages.extend(self._after_user_turn())
+        else:
+            self._messages.extend(user_turn)
         repair_attempts = 0
         while True:
-            if self._calls >= self._max_llm_calls:
+            if answered is None and self._calls >= self._max_llm_calls:
                 return self._give_up_chunk("LLM call budget exhausted", observation)
             if not self._keep_all_images:
                 _compact_message_history_in_place(
                     self._messages, image_horizon=self._image_horizon
                 )
-            started = time.monotonic()
-            response = self._client.complete(self._messages, self._tools)
-            latency_s = time.monotonic() - started
-            self._calls += 1
-            turn_record = self._record_turn(
-                response,
-                policy_step=observation.step,
-                repair_attempt=repair_attempts,
-                latency_s=latency_s,
-            )
+            if answered is not None:
+                (response, turn_record), answered = answered, None
+            else:
+                started = time.monotonic()
+                response = self._client.complete(self._messages, self._tools)
+                latency_s = time.monotonic() - started
+                self._calls += 1
+                turn_record = self._record_turn(
+                    response,
+                    policy_step=observation.step,
+                    repair_attempt=repair_attempts,
+                    latency_s=latency_s,
+                )
             refusal = response.get("refusal")
             if isinstance(refusal, Mapping):
                 # Claude declines with an ordinary answer, so the call is in

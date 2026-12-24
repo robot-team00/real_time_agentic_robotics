@@ -184,6 +184,8 @@ class VariantTest(unittest.TestCase):
                 "overlay": False,
                 "locate": False,
                 "grasp_check": False,
+                "pace": False,
+                "ahead": False,
                 "guard_mm": 25.0,
             },
         )

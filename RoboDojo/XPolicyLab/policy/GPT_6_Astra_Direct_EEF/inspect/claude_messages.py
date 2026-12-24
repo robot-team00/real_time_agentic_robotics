@@ -223,6 +223,10 @@ def _image_block(url: str) -> dict[str, Any]:
     }
 
 
+#: Lets a system message inside ``messages`` change the effort for later turns.
+EFFORT_CHANGE_BETA = "mid-conversation-output-config-2026-07-01"
+
+
 def _user_blocks(content: Any) -> list[dict[str, Any]]:
     if isinstance(content, str):
         return [{"type": "text", "text": content}] if content.strip() else []
@@ -295,7 +299,19 @@ def chat_messages_to_claude(
 
     for position, message in enumerate(messages):
         role = message.get("role")
-        if role == "system":
+        if role == "system" and message.get("effort"):
+            # A per-message effort change (beta): an empty system message that
+            # stays where it was first sent, so the cached prefix still matches.
+            if not rendered:
+                raise ValueError("an effort change needs a turn before it")
+            rendered.append(
+                {
+                    "role": "system",
+                    "content": [],
+                    "output_config": {"effort": str(message["effort"])},
+                }
+            )
+        elif role == "system":
             if rendered:
                 raise ValueError(
                     "a system message after the first turn cannot be rendered "
@@ -382,6 +398,8 @@ def build_request(
         request["cache_control"] = dict(cache)
     if settings.speed:
         request["speed"] = settings.speed
+    if any(entry["role"] == "system" for entry in rendered):
+        request["betas"] = [EFFORT_CHANGE_BETA]
     return request
 
 
@@ -494,7 +512,9 @@ def complete(
     first_event_s: float | None = None
     request_bytes: int | None = None
     timeline: dict[int, dict[str, Any]] = {}
-    with client.messages.stream(**request) as stream:
+    # A request with a beta feature goes through the SDK's beta namespace.
+    streamer = client.beta.messages.stream if request.get("betas") else client.messages.stream
+    with streamer(**request) as stream:
         try:
             request_bytes = int(stream.response.request.headers["content-length"])
         except (AttributeError, KeyError, TypeError, ValueError):

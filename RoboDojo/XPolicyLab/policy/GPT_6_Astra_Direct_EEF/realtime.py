@@ -33,6 +33,14 @@ thinking to, so they cannot change between calls.
     RGB and calibration only. It does not move the robot.
 ``L4_INSPECT_RT_GRASP_CHECK=1``  the observation reports the measured finger gap,
     and a sequence stops by itself when jaws that were closed hold nothing.
+``L4_INSPECT_RT_PACE=1``       self-paced thinking: with every motion the model says
+    whether its next decision is ``routine`` or ``careful``, and the next call
+    runs at low effort or at the configured one. Claude only (per-message
+    effort, a beta feature).
+``L4_INSPECT_RT_AHEAD=1``      planning ahead: while an accepted motion plays, the
+    model is already asked for the one after it, on the assumption that this
+    one succeeds. The answer is played at once when the checks after the
+    motion confirm that, and dropped otherwise.
 ``L4_INSPECT_RT_GUARD_MM``     a local sequence stops when a step ends farther than
     this from its target (default 25).
 """
@@ -79,6 +87,8 @@ class Settings:
     overlay: bool = False
     locate: bool = False
     grasp_check: bool = False
+    pace: bool = False
+    ahead: bool = False
     guard_mm: float = 25.0
 
     def problem(self) -> str | None:
@@ -101,6 +111,8 @@ class Settings:
             or self.overlay
             or self.locate
             or self.grasp_check
+            or self.pace
+            or self.ahead
         )
 
     def as_record(self) -> dict[str, Any]:
@@ -114,6 +126,8 @@ class Settings:
             "overlay": self.overlay,
             "locate": self.locate,
             "grasp_check": self.grasp_check,
+            "pace": self.pace,
+            "ahead": self.ahead,
             "guard_mm": self.guard_mm,
         }
 
@@ -180,6 +194,19 @@ def tools(
     if not settings.note:
         properties.pop("note")
         required.remove("note")
+    if settings.pace:
+        properties[PACE_FIELD] = {
+            "type": "string",
+            "enum": list(PACE_LEVELS),
+            "description": (
+                "How much thought your NEXT decision will need. 'routine': it follows "
+                "directly from this one (carry on with a plan that is going as expected, "
+                "a transit, returning home). 'careful': it needs close reading of the "
+                "images or a new plan (first contact, alignment for a grasp or a "
+                "placement, anything that went wrong)."
+            ),
+        }
+        required.append(PACE_FIELD)
     result = [
         function(
             "move_eef",
@@ -196,6 +223,21 @@ def tools(
     return [*result, *terminal_tools]
 
 
+PACE_FIELD = "next_step"
+PACE_LEVELS = ("routine", "careful")
+#: The effort a call runs at after the model called its next decision routine.
+PACE_ROUTINE_EFFORT = "low"
+AHEAD_TEXT = (
+    "Planning ahead: the motion you just commanded is being executed right now, and "
+    "the clock keeps running. Do not wait for new images: give the move_eef call that "
+    "should follow it, assuming every step arrives where it was sent and every grasp "
+    "holds. It is played at once if the checks after the motion confirm that (arrival "
+    "within tolerance, closed jaws holding something). Otherwise this answer is "
+    "dropped and you are asked again with fresh images, so it costs nothing to be "
+    "wrong about a failure. Answer with move_eef only. If what comes next truly "
+    "depends on seeing the result first, command only the smallest safe step "
+    "(for example the pose the motion ends in), and you will see fresh images after it."
+)
 LOCATE_NAME = "locate"
 MAX_LOCATE_POINTS = 6
 # Two pixels are taken as the same point when their rays pass this close.
@@ -396,6 +438,8 @@ def system_text(settings: Settings) -> str:
         or settings.overlay
         or settings.locate
         or settings.grasp_check
+        or settings.pace
+        or settings.ahead
     ):
         return ""
     parts = [
@@ -491,6 +535,22 @@ def system_text(settings: Settings) -> str:
             "is reported to you anyway. Look again only where the outcome is really "
             "uncertain, such as whether a grasp took hold, and when an observation "
             "contradicts your prediction, say what differed and correct for it."
+        )
+    if settings.pace:
+        parts.append(
+            f"Self-paced thinking: every motion call carries '{PACE_FIELD}'. Your next "
+            "answer is produced quickly when you set it to 'routine' and with full "
+            "deliberation when you set it to 'careful'. Thinking time is the largest "
+            "cost of the task, so mark as routine everything that really is, and keep "
+            "'careful' for the moments that decide success."
+        )
+    if settings.ahead:
+        parts.append(
+            "Planning ahead: after you command a motion you are asked for the next one "
+            "while the first is still playing, before you can see its result. Such a "
+            "request says so. It lets the robot continue without standing still while "
+            "you think. When you are asked this way, plan on the assumption that the "
+            "motion in progress succeeds."
         )
     return "\n".join(parts)
 
