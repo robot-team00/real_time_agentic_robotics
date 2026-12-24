@@ -147,3 +147,5 @@ git merge upstream                        # bring it into main; resolve conflict
 
 `RoboDojo/` is MIT-licensed and `RoboDojo/XPolicyLab/` is Apache-2.0-licensed by their original
 authors. Their licence files are kept in those directories.
+
+`REALTIME_METHODS.md` describes the real-time methods built on branch `rah`, their switches and the results so far.

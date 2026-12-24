@@ -41,6 +41,18 @@ thinking to, so they cannot change between calls.
     model is already asked for the one after it, on the assumption that this
     one succeeds. The answer is played at once when the checks after the
     motion confirm that, and dropped otherwise.
+``L4_INSPECT_RT_LOOK=1``       look and commit marks: a sequence names the waypoint
+    after which the pictures for the next decision are taken, and the first
+    waypoint that may not be played before the answer has arrived. The robot
+    keeps moving between the two while the model decides. Needs waypoints.
+``L4_INSPECT_RT_REPEAT=1``     the tool ``repeat``: replay motions already executed
+    in this episode at another place, shifted by anchors and mirrored for the
+    other arm when asked. Needs waypoints.
+``L4_INSPECT_RT_SLOW=1``       inference-paced motion: steps played while a model
+    call is open (after a look, or planned ahead) are slowed so that the robot
+    arrives about when the answer is expected, instead of hurrying and then
+    standing still. At most ``L4_INSPECT_RT_SLOW_MAX`` times slower (default 3).
+    It does not shorten the task; it turns standing still into slow motion.
 ``L4_INSPECT_RT_GUARD_MM``     a local sequence stops when a step ends farther than
     this from its target (default 25).
 """
@@ -89,6 +101,10 @@ class Settings:
     grasp_check: bool = False
     pace: bool = False
     ahead: bool = False
+    look: bool = False
+    repeat: bool = False
+    slow: bool = False
+    slow_max: float = 3.0
     guard_mm: float = 25.0
 
     def problem(self) -> str | None:
@@ -96,6 +112,15 @@ class Settings:
             return f"L4_INSPECT_RT_WAYPOINTS must be 0 (off) to {_MAX_WAYPOINTS}"
         if self.waypoints_free and not self.waypoints:
             return "L4_INSPECT_RT_WAYPOINTS_FREE needs L4_INSPECT_RT_WAYPOINTS"
+        if (self.look or self.repeat) and (not self.waypoints or self.waypoints_free):
+            return (
+                "L4_INSPECT_RT_LOOK and L4_INSPECT_RT_REPEAT need L4_INSPECT_RT_WAYPOINTS "
+                "without L4_INSPECT_RT_WAYPOINTS_FREE"
+            )
+        if self.slow and not (self.look or self.ahead):
+            return "L4_INSPECT_RT_SLOW needs L4_INSPECT_RT_LOOK or L4_INSPECT_RT_AHEAD"
+        if not np.isfinite(self.slow_max) or self.slow_max < 1.0:
+            return "L4_INSPECT_RT_SLOW_MAX must be finite and >= 1"
         if not np.isfinite(self.guard_mm) or self.guard_mm <= 0.0:
             return "L4_INSPECT_RT_GUARD_MM must be finite and > 0"
         return None
@@ -113,6 +138,9 @@ class Settings:
             or self.grasp_check
             or self.pace
             or self.ahead
+            or self.look
+            or self.repeat
+            or self.slow
         )
 
     def as_record(self) -> dict[str, Any]:
@@ -128,6 +156,10 @@ class Settings:
             "grasp_check": self.grasp_check,
             "pace": self.pace,
             "ahead": self.ahead,
+            "look": self.look,
+            "repeat": self.repeat,
+            "slow": self.slow,
+            "slow_max": self.slow_max,
             "guard_mm": self.guard_mm,
         }
 
@@ -207,6 +239,8 @@ def tools(
             ),
         }
         required.append(PACE_FIELD)
+    if settings.look and settings.waypoints:
+        properties.update(_mark_properties("waypoint"))
     result = [
         function(
             "move_eef",
@@ -220,7 +254,248 @@ def tools(
         result.append(_locate_tool(function))
     if settings.skills:
         result.extend(_skill_tools(function))
+    if settings.repeat:
+        result.append(_repeat_tool(function, settings))
+    if settings.look:
+        result.append(_proceed_tool(function))
     return [*result, *terminal_tools]
+
+
+REPEAT_NAME = "repeat"
+PROCEED_NAME = "proceed"
+MAX_REPLAY_MOVES = 16
+MAX_ANCHORS = 3
+#: The arms stand left and right of the plane x = 0, so a motion is mirrored for
+#: the other arm by flipping its x offsets and the two angles that turn about
+#: the axes lying in that plane.
+_MIRRORED_ANGLES = ("roll_deg", "yaw_deg")
+
+
+def _mark_properties(unit: str) -> dict[str, Any]:
+    return {
+        "look_after": {
+            "type": "integer",
+            "minimum": 1,
+            "description": (
+                f"Take the pictures for your next decision as soon as this {unit} "
+                f"(1 is the first) has been played, without stopping: the robot goes on "
+                f"with the {unit}s after it while you look and decide. Leave it out and "
+                "you are asked when everything has been played."
+            ),
+        },
+        "commit_from": {
+            "type": "integer",
+            "minimum": 2,
+            "description": (
+                f"With look_after: the first {unit} that cannot be undone (a release, an "
+                "insertion, a push). The robot does not start it before your answer to "
+                f"the look has arrived. Leave it out when every {unit} after the look is "
+                "safe to play unseen."
+            ),
+        },
+    }
+
+
+def _proceed_tool(function: Callable[[str, str, dict[str, Any]], dict[str, Any]]) -> dict[str, Any]:
+    return function(
+        PROCEED_NAME,
+        (
+            "The answer to a look when the pictures show what you expected: the rest of "
+            "the sequence in progress is played as planned, from the commit point on. It "
+            "is the fastest answer there is. Only valid as the answer to a look."
+        ),
+        {"type": "object", "properties": {"note": {"type": "string"}}, "required": []},
+    )
+
+
+def _repeat_tool(
+    function: Callable[[str, str, dict[str, Any]], dict[str, Any]], settings: Settings
+) -> dict[str, Any]:
+    point = {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3}
+    properties: dict[str, Any] = {
+        "moves": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": MAX_REPLAY_MOVES,
+            "items": {"type": "integer", "minimum": 1},
+            "description": (
+                "Numbers of the executed moves to replay, in the order to play them. "
+                "Leave out moves that were corrections or did nothing."
+            ),
+        },
+        "anchors": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": MAX_ANCHORS,
+            "items": {
+                "type": "object",
+                "properties": {"from": point, "to": point},
+                "required": ["from", "to"],
+            },
+            "description": (
+                "Each anchor is one physical reference as [x, y, z] in world-frame "
+                "metres: 'from' is where it was for the recorded moves, 'to' is where "
+                "its counterpart is now. Typically one anchor for the object picked up "
+                "(old object position, next object position) and one for the place it "
+                "goes (old place, new place; raise z when the new one lands on top)."
+            ),
+        },
+        "mirror": {
+            "type": "boolean",
+            "description": (
+                "true: the other arm plays the replay, mirrored left to right about each "
+                "anchor (x offsets, roll and yaw change sign). Use it when the next "
+                "object is on the other arm's side."
+            ),
+        },
+    }
+    required = ["moves", "anchors"]
+    if settings.look:
+        properties.update(_mark_properties("replayed move"))
+    if settings.note:
+        properties["note"] = {"type": "string", "description": "Why, in a few words."}
+        required.append("note")
+    return function(
+        REPEAT_NAME,
+        (
+            "Replay motions this robot has already executed in this episode at another "
+            "place, without spelling them out again. Every executed motion has a move "
+            "number, given in the tool results and in the reports of sequences. Each "
+            "replayed move is shifted by the anchor whose 'from' point it was "
+            "horizontally nearest to, so the grasp lands on the new object the way it "
+            "landed on the old one, and the release lands on the new place the way it "
+            "landed on the old one. The replay is played like a sequence of waypoints, "
+            f"with the same checks. Up to {MAX_REPLAY_MOVES} moves per call."
+        ),
+        {"type": "object", "properties": properties, "required": required},
+    )
+
+
+def look_text(after: int, commit: int, total: int, repeat: bool) -> str:
+    """What the model is told with the pictures of a look."""
+    replace = "a new move_eef" + (" or repeat" if repeat else "")
+    text = (
+        f"Look: these pictures were taken when step {after} of your sequence of {total} "
+        "had been played. The robot has not stopped for them. "
+    )
+    if commit > total:
+        return text + (
+            f"It is playing steps {after + 1} to {total} now. Answer with the motion that "
+            f"should follow the sequence ({replace}); it starts where step {total} ends. "
+            "The clock is running: answer quickly."
+        )
+    if commit - 1 > after:
+        text += (
+            f"It is playing steps {after + 1} to {commit - 1} now and waits before step "
+            f"{commit}, your commit point, only if your answer has not arrived by then. "
+        )
+    else:
+        text += f"It is waiting before step {commit}, your commit point. "
+    return text + (
+        f"Answer {PROCEED_NAME} to let steps {commit} to {total} run as planned, or "
+        f"{replace} that replaces them and starts where step {commit - 1} ends. "
+        "The clock is running: answer quickly."
+    )
+
+
+def parse_marks(arguments: Mapping[str, Any], total: int) -> tuple[int | None, int, str | None]:
+    """``(look_after, commit_from, error)``; commit is total + 1 when nothing is held back."""
+    look, commit = arguments.get("look_after"), arguments.get("commit_from")
+    if look is None:
+        if commit is not None:
+            return None, total + 1, "commit_from needs look_after"
+        return None, total + 1, None
+    for key, value in (("look_after", look), ("commit_from", commit)):
+        if value is not None and (isinstance(value, bool) or not isinstance(value, int)):
+            return None, total + 1, f"{key} must be a whole number"
+    if not 1 <= look <= total:
+        return None, total + 1, f"look_after must be within 1 to {total}, got {look}"
+    if commit is None:
+        return look, total + 1, None
+    if not look < commit <= total:
+        return None, total + 1, (
+            f"commit_from must be after look_after and at most {total}, got {commit}"
+        )
+    return look, commit, None
+
+
+def replay_steps(
+    records: list[dict[str, Any]], arguments: Mapping[str, Any]
+) -> tuple[list[dict[str, Any]], str | None]:
+    """Turn a repeat call into the steps the local queue plays.
+
+    ``records`` holds one entry per executed move: per arm, the dimensions the
+    move named and the full pose it was sent to.
+    """
+    moves = arguments.get("moves")
+    if not isinstance(moves, list) or not moves:
+        return [], "repeat.moves must be a non-empty list of move numbers"
+    if len(moves) > MAX_REPLAY_MOVES:
+        return [], f"repeat takes at most {MAX_REPLAY_MOVES} moves per call"
+    for number in moves:
+        if isinstance(number, bool) or not isinstance(number, int) or not 1 <= number <= len(records):
+            return [], (
+                f"repeat.moves: {number!r} is not an executed move "
+                f"(moves 1 to {len(records)} exist)"
+            )
+    raw = arguments.get("anchors")
+    if not isinstance(raw, list) or not 1 <= len(raw) <= MAX_ANCHORS:
+        return [], f"repeat.anchors must list 1 to {MAX_ANCHORS} anchors"
+    anchors = []
+    for index, entry in enumerate(raw, start=1):
+        pair = []
+        for key in ("from", "to"):
+            point = entry.get(key) if isinstance(entry, Mapping) else None
+            if (
+                not isinstance(point, list)
+                or len(point) != 3
+                or any(
+                    isinstance(v, bool) or not isinstance(v, (int, float)) or not np.isfinite(v)
+                    for v in point
+                )
+            ):
+                return [], f"repeat.anchors[{index}].{key} must be [x, y, z] in metres"
+            pair.append(np.asarray(point, dtype=np.float64))
+        anchors.append(pair)
+    mirror = arguments.get("mirror", False)
+    if not isinstance(mirror, bool):
+        return [], "repeat.mirror must be true or false"
+    side = -1.0 if mirror else 1.0
+    steps = []
+    started: set[str] = set()
+    for number in moves:
+        targets: dict[str, float] = {}
+        for arm, entry in records[number - 1].items():
+            out = arm if not mirror else next(other for other in pose.ARMS if other != arm)
+            full, named = entry["full"], dict(entry["named"])
+            origin, goal = anchors[0]
+            if "x" in full and "y" in full:
+                origin, goal = min(
+                    anchors,
+                    key=lambda pair: float(
+                        np.hypot(full["x"] - pair[0][0], full["y"] - pair[0][1])
+                    ),
+                )
+            if out not in started:
+                # The first replayed move of an arm carries the whole recorded
+                # pose, so the replay starts as the original did.
+                started.add(out)
+                for axis in (*pose.POSITION_AXES, *pose.ANGLE_AXES):
+                    if axis in full:
+                        named.setdefault(axis, full[axis])
+            for axis, value in named.items():
+                value = float(value)
+                if axis == "x":
+                    value = goal[0] + side * (value - origin[0])
+                elif axis == "y":
+                    value = goal[1] + (value - origin[1])
+                elif axis == "z":
+                    value = goal[2] + (value - origin[2])
+                elif axis in _MIRRORED_ANGLES:
+                    value = side * value
+                targets[f"{out}_{axis}"] = round(float(value), 5)
+        steps.append({"targets": targets, "label": f"replay of move {number}"})
+    return steps, None
 
 
 PACE_FIELD = "next_step"
@@ -234,7 +509,7 @@ AHEAD_TEXT = (
     "holds. It is played at once if the checks after the motion confirm that (arrival "
     "within tolerance, closed jaws holding something). Otherwise this answer is "
     "dropped and you are asked again with fresh images, so it costs nothing to be "
-    "wrong about a failure. Answer with move_eef only. If what comes next truly "
+    "wrong about a failure. Answer with a motion call only. If what comes next truly "
     "depends on seeing the result first, command only the smallest safe step "
     "(for example the pose the motion ends in), and you will see fresh images after it."
 )
@@ -440,6 +715,9 @@ def system_text(settings: Settings) -> str:
         or settings.grasp_check
         or settings.pace
         or settings.ahead
+        or settings.look
+        or settings.repeat
+        or settings.slow
     ):
         return ""
     parts = [
@@ -551,6 +829,47 @@ def system_text(settings: Settings) -> str:
             "request says so. It lets the robot continue without standing still while "
             "you think. When you are asked this way, plan on the assumption that the "
             "motion in progress succeeds."
+        )
+    if settings.look:
+        parts.append(
+            "Looking without stopping: a sequence can carry two marks. look_after=k "
+            "takes the pictures for your next decision as soon as step k has been "
+            "played and sends them to you at once, while the robot keeps playing the "
+            "steps after k. commit_from=j names the first step that must not be played "
+            "unseen, usually the release or the insertion: the robot waits before it "
+            "only if your answer has not arrived yet. You answer a look with proceed "
+            "(the rest runs as planned) or with a new motion that replaces the rest. "
+            "So put a whole pick-and-place into ONE call: travel above the object, "
+            "descend and close, lift, carry to above the goal, lower, release, retreat. "
+            "Look after the lift, when the pictures show whether the object is held and "
+            "how it hangs in the jaws, and commit at the release. The carry then costs "
+            "no waiting at all, and you still see the object before anything "
+            "irreversible happens. Never stop the robot just to look: a call with a "
+            "single holding waypoint wastes seconds that a look mark gets for free."
+        )
+    if settings.slow:
+        parts.append(
+            "Motion that is played while you answer is slowed down, so that the robot "
+            "arrives about when your answer does instead of hurrying and then standing "
+            "still. It costs no time. So give the robot something to do while you "
+            "answer"
+            + (
+                ": put the look early, right after the lift, and leave the carry and the "
+                "lowering between the look and the commit point."
+                if settings.look
+                else "."
+            )
+        )
+    if settings.repeat:
+        parts.append(
+            "Do not work out the same motion twice. When the task repeats (a second "
+            "bowl, block or bottle after the first), call repeat: it replays the moves "
+            "that worked for the first object, shifted to the next one, in one short "
+            "call. Name the moves of the whole pick-and-place, give the old and the new "
+            "object position and the old and the new place as anchors, and set mirror "
+            "when the other arm has to do it. Measure the positions of all objects at "
+            "the start, so that you have them when you need them."
+            + (" Give the replay its look and commit marks as well." if settings.look else "")
         )
     return "\n".join(parts)
 

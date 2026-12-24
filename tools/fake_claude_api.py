@@ -48,10 +48,12 @@ EFFORT_LEVELS = ("low", "medium", "high", "xhigh", "max")
 #   overloaded    HTTP 529 before the stream starts
 #   stream-error  an error event inside a stream that has started
 #   cut-short     a stream that ends, without an error, before the answer is complete
+#   look          with look marks and repeat on offer: a marked sequence, proceed as the
+#                 answer to each look, one mirrored repeat, then moves as in lift
 #   skills        with the tools grasp and place on offer: one grasp in the air (nothing is
 #                 held, so its lift is skipped), one place, then moves as in lift
 SCRIPTS = ("lift", "text-first", "truncate", "bad-move", "refuse", "overloaded", "stream-error",
-           "cut-short", "skills", "free")
+           "cut-short", "skills", "free", "look")
 MIN_CACHEABLE_TOKENS = 512
 LOOKBACK_POSITIONS = 20
 CACHE_TTL_S = {"5m": 300.0, "1h": 3600.0}
@@ -516,6 +518,43 @@ class FakeClaude:
                 "y": round(hand["y"], 4),
                 "z": round(hand["z"] - 0.04, 4),
                 "approach_m": 0.02,
+            }
+        elif self.script == "look" and "proceed" in tools and "Look: these pictures" in observed:
+            name, arguments = "proceed", {}
+        elif (
+            self.script == "look"
+            and "repeat" in tools
+            and moved >= 1
+            and not any(
+                block.get("name") == "repeat"
+                for message in messages
+                if message.get("role") == "assistant"
+                for block in _blocks(message.get("content"))
+            )
+        ):
+            # The right arm's moves, replayed by the left arm about its own position.
+            hands = {
+                arm: [float(v) for a, _, v in re.findall(
+                    r"^(left|right)_(x|y|z)=(-?\d+(?:\.\d+)?)$", observed, re.MULTILINE
+                ) if a == arm][-3:]
+                for arm in ("left", "right")
+            }
+            name = "repeat"
+            arguments = {
+                "moves": [1, 2, 3, 4],
+                "anchors": [{"from": hands["right"], "to": hands["left"]}],
+                "mirror": True,
+                "look_after": 2,
+                "commit_from": 4,
+                "note": "Scripted stand-in, no model: a mirrored replay.",
+            }
+        elif self.script == "look" and "look_after" in schemas.get("move_eef", {}) and moved == 0 and found is not None:
+            value = float(found[1])
+            arguments = {
+                "waypoints": [{found[0]: round(value + 0.02 * k, 4)} for k in (1, 2, 1, 0)],
+                "look_after": 2,
+                "commit_from": 4,
+                "note": "Scripted stand-in, no model: a sequence with a look and a commit mark.",
             }
         elif name in tools and found is not None and moved < self.moves:
             properties = schemas.get(name, {})

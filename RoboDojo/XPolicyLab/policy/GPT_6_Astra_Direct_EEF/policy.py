@@ -109,6 +109,10 @@ class EefAgentPolicy(JointAgentPolicy):
             grasp_check=_optional_bool(env, "L4_INSPECT_RT_GRASP_CHECK", False),
             pace=_optional_bool(env, "L4_INSPECT_RT_PACE", False),
             ahead=_optional_bool(env, "L4_INSPECT_RT_AHEAD", False),
+            look=_optional_bool(env, "L4_INSPECT_RT_LOOK", False),
+            repeat=_optional_bool(env, "L4_INSPECT_RT_REPEAT", False),
+            slow=_optional_bool(env, "L4_INSPECT_RT_SLOW", False),
+            slow_max=_optional_float(env, "L4_INSPECT_RT_SLOW_MAX", 3.0),
             guard_mm=_optional_float(env, "L4_INSPECT_RT_GUARD_MM", 25.0),
         )
         problem = self._rt.problem()
@@ -160,6 +164,18 @@ class EefAgentPolicy(JointAgentPolicy):
         # Planning ahead: the reply already asked for while a motion plays.
         self._ahead: dict[str, Any] | None = None
         self._sequence_stopped = False
+        # Look and commit marks: the marks of the sequence in progress, the reply
+        # to a look that is waiting for its commit point, and whether the model
+        # asked to see the end of the sequence before it is asked again.
+        self._look_plan: dict[str, int] | None = None
+        self._look: dict[str, Any] | None = None
+        self._no_ahead = False
+        # The images a locate call refers to, when they are not the newest ones.
+        self._locate_view: tuple[Observation, dict[str, Any]] | None = None
+        # Every executed move, for repeat: per arm, what it named and where it went.
+        self._moves: list[dict[str, Any]] = []
+        # The arm command each step starts from, for slowing a step down.
+        self._pace_start: dict[str, np.ndarray] = {}
         super().reset()
 
     # ------------------------------------------------------------------ #
@@ -379,7 +395,11 @@ class EefAgentPolicy(JointAgentPolicy):
             return self._repair(
                 f"locate takes at most {realtime.MAX_LOCATE_POINTS} points per call"
             )
-        models = self._camera_models(observation)
+        if self._locate_view is not None:
+            # The answer to a look: the pixels are those of the look's pictures.
+            observation, models = self._locate_view
+        else:
+            models = self._camera_models(observation)
         if not models:
             return MotionOutcome(
                 chunk=None, tool_result="locate is unavailable: no camera calibration."
@@ -541,67 +561,212 @@ class EefAgentPolicy(JointAgentPolicy):
             or (self._rt.skills and name in realtime.SKILL_NAMES)
             or (self._rt.free and name in realtime.FREE_NAMES)
             or (self._rt.locate and name == realtime.LOCATE_NAME)
+            or (self._rt.repeat and name == realtime.REPEAT_NAME)
+            or (self._rt.look and name == realtime.PROCEED_NAME)
         )
 
     def act(self, observation: Observation) -> ActionChunk:
         """Play queued motions first; ask the model only when none is left."""
-        chunk = self._next_queued_chunk(observation)
-        if chunk is not None:
-            return chunk
-        self._reported = ""
         started = time.monotonic()
+        # Model time of this call that runs while the robot moves.
+        hidden_s = 0.0
+        if self._look is None and self._look_due():
+            hidden_s = self._ask_look(observation)
+        look = self._look
+        if look is None or (self._queue and self._next_index() < look["commit"]):
+            chunk = self._next_queued_chunk(observation)
+            if chunk is not None:
+                if hidden_s:
+                    chunk.meta["realtime_charge_s"] = max(
+                        0.0, time.monotonic() - started - hidden_s
+                    )
+                if look is not None:
+                    before_commit = look["commit"] - self._next_index()
+                    self._pace(chunk, look, observation, 1 + max(0, before_commit))
+                elif self._ahead is not None:
+                    self._pace(chunk, self._ahead, observation, 1 + len(self._queue))
+                return chunk
+        self._reported = ""
         chunk = None
         waited_s = 0.0
         unseen: dict[str, Any] | None = None
         ahead, self._ahead = self._ahead, None
-        if ahead is not None:
-            record = ahead["record"]
-            refuted = self._ahead_refuted(ahead, observation)
+        self._look = None
+        prepared = look or ahead
+        if prepared is not None:
+            kind = "look" if look is not None else "ahead"
+            record = prepared["record"]
+            refuted = self._prepared_refuted(prepared, observation, kind)
             if refuted is None:
-                # The reply was asked for when the motion started. Of its latency
+                # The reply was asked for while the robot moved. Of its latency
                 # only what the motion did not cover is still to be waited for.
                 elapsed_s = 0.0
-                if ahead["remaining"] is not None and observation.remaining_steps is not None:
+                if prepared["remaining"] is not None and observation.remaining_steps is not None:
                     elapsed_s = (
-                        ahead["remaining"] - observation.remaining_steps
+                        prepared["remaining"] - observation.remaining_steps
                     ) / float(self.action_spec.control_hz)
                 waited_s = max(0.0, float(record["latency_s"]) - max(0.0, elapsed_s))
-                record["ahead"] = "used"
-                record["ahead_overlap_s"] = float(record["latency_s"]) - waited_s
+                record[kind] = "used"
+                record[f"{kind}_overlap_s"] = float(record["latency_s"]) - waited_s
                 record["policy_step_used"] = int(observation.step)
                 self._sequence_stopped = False
                 # Rendered before the next motion is planned: the arrival report
                 # in it is about the motion that has just ended. The model sees
                 # it with the request made below.
                 unseen = self._observation_message(observation)
-                chunk = super().act(
-                    observation,
-                    user_turn=ahead["user_turn"],
-                    answered=(ahead["response"], record),
-                )
+                self._locate_view = prepared.get("view")
+                try:
+                    chunk = super().act(
+                        observation,
+                        user_turn=prepared["user_turn"],
+                        answered=(prepared["response"], record),
+                    )
+                finally:
+                    self._locate_view = None
             else:
-                record["ahead"] = "dropped"
-                record["validation_error"] = f"planned ahead, dropped: {refuted}"
-                self._effort_now = ahead["effort_before"]
-                self._effort_wanted = ahead["effort_wanted_before"]
+                record[kind] = "dropped"
+                record["validation_error"] = f"asked while moving, dropped: {refuted}"
+                self._effort_now = prepared["effort_before"]
+                self._effort_wanted = prepared["effort_wanted_before"]
+                if self._queue:
+                    self._stop_queue(refuted)
+                # What the dropped request had reported is still news to the model.
+                self._local_report = [*prepared.get("report", []), *self._local_report]
         if chunk is None:
             self._sequence_stopped = False
             chunk = super().act(observation)
         if self._reported and isinstance(chunk.meta.get("trace"), dict):
             chunk.meta["trace"]["local_report"] = self._reported
-        if self._rt.ahead:
+        if self._rt.ahead or self._rt.look:
             # What the real-time clock charges for this decision: the time spent
             # here plus the part of an earlier reply that was still outstanding.
-            # The request made below runs while the motion plays, so it is not
-            # charged now.
-            charge_s = (time.monotonic() - started) + waited_s
+            # A request made for a look or ahead runs while the motion plays, so
+            # it is not charged now.
+            charge_s = max(0.0, time.monotonic() - started - hidden_s) + waited_s
             chunk.meta["realtime_charge_s"] = charge_s
             moving = isinstance(chunk.meta.get("trace"), dict) and not any(
                 action.meta.get("request_stop") for action in chunk.actions
             )
-            if moving:
+            if self._rt.ahead and moving and self._look_plan is None and not self._no_ahead:
                 self._ask_ahead(observation, charge_s, unseen)
+                if self._ahead is not None:
+                    self._pace(chunk, self._ahead, None, 1 + len(self._queue))
         return chunk
+
+    def _pace(
+        self,
+        chunk: ActionChunk,
+        prepared: Mapping[str, Any],
+        observation: Observation | None,
+        steps_left: int,
+    ) -> None:
+        """Slow a step that is played while a model call is open.
+
+        The robot should arrive about when the answer does. A robot cannot know
+        that time, so it paces itself by the latency of the last calls, and the
+        actual latency only caps the result: once the answer is there, nothing
+        is slowed any more. ``observation`` is None for the step that starts as
+        the request leaves.
+        """
+        trace = chunk.meta.get("trace")
+        if not self._rt.slow or not isinstance(trace, dict) or "arm_waypoints" not in trace:
+            return
+        hz = float(self.action_spec.control_hz)
+        record = prepared["record"]
+        earlier = [
+            float(entry["latency_s"]) for entry in self._transcript if entry is not record
+        ][-3:]
+        expected = sum(earlier) / len(earlier) if earlier else float(record["latency_s"])
+        elapsed_s = 0.0
+        if (
+            observation is not None
+            and prepared["remaining"] is not None
+            and observation.remaining_steps is not None
+        ):
+            elapsed_s = max(0.0, (prepared["remaining"] - observation.remaining_steps) / hz)
+        budget_s = min(expected, float(record["latency_s"])) - elapsed_s
+        arm_steps = int(trace["arm_waypoints"])
+        wanted = int(round(budget_s / max(1, steps_left) * hz)) - (len(chunk.actions) - arm_steps)
+        wanted = min(wanted, int(round(arm_steps * self._rt.slow_max)))
+        if arm_steps < 1 or wanted <= arm_steps or observation is None and not chunk.actions:
+            return
+        arm_keys = [f"{arm}_arm_joint_state" for arm in pose.ARMS]
+        first = chunk.actions[0].data
+        # Where the arms are now: the last command of the step before.
+        knots = {
+            key: np.stack(
+                [np.asarray(self._pace_start.get(key, first[key]), dtype=np.float32)]
+                + [np.asarray(action.data[key], dtype=np.float32) for action in chunk.actions[:arm_steps]]
+            )
+            for key in arm_keys
+        }
+        at = np.linspace(0.0, float(arm_steps), wanted + 1)[1:]
+        source = np.arange(arm_steps + 1, dtype=np.float64)
+        slowed = []
+        for index in range(wanted):
+            data = {key: np.array(value, copy=True) for key, value in first.items()}
+            for key in arm_keys:
+                data[key] = np.stack(
+                    [np.interp(at[index], source, knots[key][:, joint]) for joint in range(knots[key].shape[1])]
+                ).astype(np.float32)
+            meta = {"chunk_final": True} if arm_steps == len(chunk.actions) and index == wanted - 1 else {}
+            slowed.append(Action(data=data, meta=meta))
+        chunk.actions[:arm_steps] = slowed
+        trace["slowed_from_waypoints"] = arm_steps
+        trace["arm_waypoints"] = wanted
+        trace["planned_waypoints"] = len(chunk.actions)
+
+    def _next_index(self) -> int:
+        """Number of the sequence step that is played next (1 is the first)."""
+        return self._queue_total - len(self._queue) + 1
+
+    def _look_due(self) -> bool:
+        plan = self._look_plan
+        return bool(plan and self._queue and self._next_index() == plan["after"] + 1)
+
+    def _ask_look(self, observation: Observation) -> float:
+        """Send the pictures of a look; the answer is used at the commit point.
+
+        Returns the seconds the request took, which the robot spends moving.
+        """
+        plan, self._look_plan = self._look_plan, None
+        assert plan is not None
+        if self._queue_guard(observation) is not None:
+            return 0.0  # the step before missed: the sequence stops, no look
+        if self._calls >= self._max_llm_calls - 1:
+            self._stop_queue("no model call is left for the look")
+            return 0.0
+        effort_before, wanted_before = self._effort_now, self._effort_wanted
+        report = list(self._local_report)
+        view = (observation, self._camera_models(observation))
+        user = self._observation_message(observation)
+        user["content"][0]["text"] += "\n\n" + realtime.look_text(
+            plan["after"], plan["commit"], self._queue_total, self._rt.repeat
+        )
+        user_turn = [user, *self._after_user_turn()]
+        started = time.monotonic()
+        response = self._client.complete([*self._messages, *user_turn], self._tools)
+        latency_s = time.monotonic() - started
+        self._calls += 1
+        record = self._record_turn(
+            response, policy_step=observation.step, repair_attempt=0, latency_s=latency_s
+        )
+        record["look"] = "pending"
+        record["look_after"] = plan["after"]
+        record["commit_from"] = plan["commit"]
+        self._sequence_stopped = False
+        self._look = {
+            "user_turn": user_turn,
+            "response": response,
+            "record": record,
+            "remaining": observation.remaining_steps,
+            "commit": plan["commit"],
+            "view": view,
+            "report": report,
+            "effort_before": effort_before,
+            "effort_wanted_before": wanted_before,
+        }
+        return latency_s
 
     def _after_user_turn(self) -> list[dict[str, Any]]:
         """An effort change, when the model asked for another pace."""
@@ -646,14 +811,19 @@ class EefAgentPolicy(JointAgentPolicy):
             "effort_wanted_before": wanted_before,
         }
 
-    def _ahead_refuted(self, ahead: Mapping[str, Any], observation: Observation) -> str | None:
-        """Why a reply planned ahead may not be played, or None when it may."""
-        response = ahead["response"]
-        if isinstance(response.get("refusal"), Mapping):
-            return "the model refused"
-        calls = (response["choices"][0]["message"].get("tool_calls")) or []
-        if len(calls) != 1 or calls[0]["function"]["name"] != "move_eef":
-            return "the answer was not a single move_eef call"
+    def _prepared_refuted(
+        self, prepared: Mapping[str, Any], observation: Observation, kind: str
+    ) -> str | None:
+        """Why a reply asked for while the robot moved may not be used, or None."""
+        response = prepared["response"]
+        if kind == "ahead":
+            # Planned without pictures of the result: only a motion can be played.
+            if isinstance(response.get("refusal"), Mapping):
+                return "the model refused"
+            calls = (response["choices"][0]["message"].get("tool_calls")) or []
+            allowed = {"move_eef"} | ({realtime.REPEAT_NAME} if self._rt.repeat else set())
+            if len(calls) != 1 or calls[0]["function"]["name"] not in allowed:
+                return "the answer was not a single motion call"
         if self._sequence_stopped:
             return "the motion stopped early"
         missed = self._queue_guard(observation)
@@ -717,7 +887,8 @@ class EefAgentPolicy(JointAgentPolicy):
                 trace["label"] = item.get("label")
                 self._local_report.append(
                     f"step {index} of {self._queue_total}"
-                    f" ({item.get('label') or 'waypoint'}) played;"
+                    f" ({item.get('label') or 'waypoint'}) played"
+                    + (f" as move {trace.get('move')};" if self._rt.repeat else ";")
                 )
                 if not self._queue:
                     self._local_report.append("the sequence is complete.")
@@ -734,13 +905,17 @@ class EefAgentPolicy(JointAgentPolicy):
                 f"step {index} of {self._queue_total}"
                 f" ({item['first_label']}) was refused: {item['refusal']}"
             )
+        self._stop_queue(stop)
+        return None
+
+    def _stop_queue(self, stop: str | None) -> None:
         dropped = len(self._queue)
         self._queue = []
+        self._look_plan = None
         self._sequence_stopped = True
         self._local_report.append(
             f"the sequence stopped because {stop}; its last {dropped} step(s) were not executed."
         )
-        return None
 
     def _queue_guard(self, observation: Observation) -> str | None:
         """Stop a sequence whose last step did not land where it was sent."""
@@ -781,6 +956,18 @@ class EefAgentPolicy(JointAgentPolicy):
             )
         if name == realtime.LOCATE_NAME and self._rt.locate:
             return self._locate(arguments, observation)
+        if name == realtime.PROCEED_NAME and self._rt.look:
+            return self._proceed(observation)
+        self._no_ahead = False
+        if name == realtime.REPEAT_NAME and self._rt.repeat:
+            steps, error = realtime.replay_steps(self._moves, arguments)
+            if error:
+                return self._repair(error)
+            for step in steps:
+                _, error = self._parse_targets(step["targets"])
+                if error:
+                    return self._repair(f"repeat ({step['label']}): {error}")
+            return self._start_sequence(steps, observation, source="repeat", marks=arguments)
         if name in realtime.FREE_NAMES and self._rt.free:
             targets, error = realtime.free_targets(
                 name, arguments, self._measured_values(observation, str(arguments.get("arm")))
@@ -825,7 +1012,9 @@ class EefAgentPolicy(JointAgentPolicy):
                             "the result before going on."
                         )
             steps = [{"targets": dict(entry), "label": "waypoint"} for entry in raw]
-            return self._start_sequence(steps, observation, source="waypoints")
+            return self._start_sequence(
+                steps, observation, source="waypoints", marks=arguments
+            )
         return self._single_motion(arguments, observation)
 
     def _note_gripper_commands(self, targets: Mapping[str, Any]) -> None:
@@ -845,6 +1034,7 @@ class EefAgentPolicy(JointAgentPolicy):
         observation: Observation,
         *,
         source: str,
+        marks: Mapping[str, Any] | None = None,
     ) -> MotionOutcome:
         """Plan and return the first step now, and queue the rest.
 
@@ -853,9 +1043,22 @@ class EefAgentPolicy(JointAgentPolicy):
         planning from a predicted start.
         """
         first, rest = steps[0], steps[1:]
+        look_after, commit_from = None, len(steps) + 1
+        if self._rt.look and marks is not None:
+            look_after, commit_from, error = realtime.parse_marks(marks, len(steps))
+            if error:
+                return self._repair(error)
         outcome = self._single_motion({"targets": first["targets"]}, observation)
         if outcome.chunk is None:
             return outcome
+        # Steps of an older sequence that a look's answer replaces.
+        replaced = len(self._queue)
+        self._look_plan = None
+        if look_after is not None and look_after < len(steps):
+            self._look_plan = {"after": look_after, "commit": commit_from}
+        # A look after the last step is the ordinary question at the end, and
+        # says that the model wants to see the result before it plans on.
+        self._no_ahead = look_after == len(steps)
         self._note_gripper_commands(first["targets"])
         self._queue = [dict(step) for step in rest]
         self._queue_total = len(steps)
@@ -875,7 +1078,47 @@ class EefAgentPolicy(JointAgentPolicy):
                 "from the pose actually reached. The next observation reports where the "
                 "sequence ended and why."
             )
+        if self._look_plan is not None:
+            text += (
+                f" Pictures are taken after step {look_after} and sent to you while the "
+                "robot plays on"
+                + (
+                    f"; it does not start step {commit_from} before your answer."
+                    if commit_from <= len(steps)
+                    else "."
+                )
+            )
+        if replaced:
+            text += f" The {replaced} step(s) left of the earlier sequence are dropped."
         return MotionOutcome(chunk=outcome.chunk, tool_result=text)
+
+    def _proceed(self, observation: Observation) -> MotionOutcome:
+        """The answer to a look that lets the rest of the sequence run."""
+        if not self._queue:
+            # Nothing was held back. One held step, so that fresh pictures follow.
+            hold = Action(data=self._held_action_data(observation), meta={"chunk_final": True})
+            return MotionOutcome(
+                chunk=ActionChunk(
+                    actions=[hold],
+                    control_hz=self.action_spec.control_hz,
+                    meta={"trace": {"tool": realtime.PROCEED_NAME, "planned_waypoints": 1}},
+                ),
+                tool_result="No step of a sequence is waiting. Fresh pictures follow.",
+            )
+        first = self._next_index()
+        chunk = self._next_queued_chunk(observation)
+        if chunk is None:
+            report, self._local_report = self._local_report, []
+            return MotionOutcome(
+                chunk=None, tool_result="Not played: " + " ".join(report), repairable=False
+            )
+        return MotionOutcome(
+            chunk=chunk,
+            tool_result=(
+                f"Proceeding: steps {first} to {self._queue_total} are played as planned. "
+                "The next observation reports where the sequence ended and why."
+            ),
+        )
 
     def _single_motion(
         self,
@@ -1005,13 +1248,30 @@ class EefAgentPolicy(JointAgentPolicy):
                 arguments.get("_normalized_from_parallel_calls")
             ),
         }
+        self._pace_start = {
+            key: np.asarray(observation.state[key], dtype=np.float32).copy()
+            for key in ("left_arm_joint_state", "right_arm_joint_state")
+        }
+        # Kept for repeat: what this move named, and the whole pose it was sent to.
+        executed: dict[str, Any] = {}
+        for arm, named in by_arm.items():
+            measured = self._measured_values(observation, arm) or {}
+            executed[arm] = {
+                "named": dict(named),
+                "full": {**measured, **{a: v for a, v in named.items() if a != "gripper"}},
+            }
+        self._moves.append(executed)
+        trace["move"] = len(self._moves)
+        text = self._accepted_text(steps, gripper_steps, target_poses)
+        if self._rt.repeat:
+            text += f" This is move {len(self._moves)}."
         return MotionOutcome(
             chunk=ActionChunk(
                 actions=actions,
                 control_hz=self.action_spec.control_hz,
                 meta={"trace": trace},
             ),
-            tool_result=self._accepted_text(steps, gripper_steps, target_poses),
+            tool_result=text,
         )
 
     def _take_planner_s(self) -> float:

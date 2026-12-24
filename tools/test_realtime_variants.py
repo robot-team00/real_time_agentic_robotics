@@ -186,6 +186,10 @@ class VariantTest(unittest.TestCase):
                 "grasp_check": False,
                 "pace": False,
                 "ahead": False,
+                "look": False,
+                "repeat": False,
+                "slow": False,
+                "slow_max": 3.0,
                 "guard_mm": 25.0,
             },
         )
