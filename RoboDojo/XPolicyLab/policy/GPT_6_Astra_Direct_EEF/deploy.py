@@ -14,6 +14,7 @@ from XPolicyLab.policy.GPT_6_Astra_Direct_EEF.inspect.policy import (
 from .checked import CheckedKeyposePolicy, check_mode
 from .docs import eef_docs_from_joint_docs
 from .keyposes import KeyposeAgentPolicy, keypose_limit
+from .locate import CAMERA, locate_first, with_locate_first
 from .policy import EefAgentPolicy
 
 
@@ -44,17 +45,39 @@ def _planner(task_env: Any):
     return plan
 
 
+def _head_camera(task_env: Any):
+    def read():
+        manager = getattr(task_env, "camera_manager", None)
+        if manager is None:
+            raise InfrastructureFailure(
+                "L4_INSPECT_LOCATE_FIRST=1 requires RoboDojo's camera_manager"
+            )
+        env_idx = int(getattr(task_env, "env_idx", 0))
+        index = list(manager.camera_names[env_idx]).index(CAMERA)
+        return (
+            manager.get_camera_intrinsics(index, env_idx),
+            manager.get_camera_extrinsics(index, env_idx),
+        )
+
+    return read
+
+
 def _policy_factory(*, action_spec, env, task_env):
     policy_class = KeyposeAgentPolicy if keypose_limit(env) else EefAgentPolicy
     if check_mode(env) != "0":
         # Without a sequence there is nothing to check in between; the policy says so.
         policy_class = CheckedKeyposePolicy
+    extra = {}
+    if locate_first(env):
+        policy_class = with_locate_first(policy_class)
+        extra["head_camera"] = _head_camera(task_env)
     return policy_class(
         action_spec=replace(
             action_spec, docs=eef_docs_from_joint_docs(action_spec.docs)
         ),
         env=env,
         planner=_planner(task_env),
+        **extra,
     )
 
 

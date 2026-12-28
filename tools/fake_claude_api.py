@@ -448,7 +448,16 @@ class FakeClaude:
             if "_z=" in text or "Joint state:" in text:
                 observed = text
                 break
-        if (request.get("output_config") or {}).get("format"):
+        form = (request.get("output_config") or {}).get("format")
+        if form and "objects" in form["schema"].get("properties", {}):
+            # The small call that points at the objects (locate.py): two rims, always there.
+            rims = [("left_bowl", 260, 263, 29), ("right_bowl", 394, 250, 29)]
+            text = json.dumps({"objects": [
+                {"name": name, "middle": {"u": u, "v": v},
+                 "leftmost": {"u": u - r, "v": v}, "rightmost": {"u": u + r, "v": v}}
+                for name, u, v, r in rims]})
+            return [{"type": "text", "text": text}], "end_turn", None
+        if form:
             # The check between two keyposes (checked.py).
             self._checks += 1
             status = (

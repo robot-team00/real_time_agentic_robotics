@@ -138,6 +138,9 @@ Planner overrides (environment):
 | `L4_INSPECT_EEF_KEYPOSES` | `0` | `1` to `10`: `move_eef` takes up to this many keyposes per call, played without a look in between (`keyposes.py`); `0` keeps the stock single move |
 | `L4_INSPECT_KEYPOSE_CHECK` | `0` | `1`: with keyposes on, a short separate call at effort `low` looks at the pictures after every keypose but the last and lets the sequence go on or hands back to the model (`checked.py`). It gives no coordinates. An arm more than 5 mm off its target, or jaws that have just gone fully shut, hand back without a call. Its answers are in the transcript, under the turn's `decision.checks`, and do not count towards the call budget; an episode makes at most 60. Claude only. `pass`: the control, the same prompt but no check, every sequence plays to its end |
 | `L4_INSPECT_KEYPOSE_CHECK_MODEL` | `claude-opus-5-6` | the model of that check |
+| `L4_INSPECT_LOCATE_FIRST` | `0` | `1`: a fixed opening move (both tools tilted down) is played without asking the model, and while it plays a small separate call points at the objects in the first head picture; code turns the pixels into world places, which the model gets with its first observation (`locate.py`). Uses the head camera's calibration, no depth. The result is in the transcript, under the first turn's `decision.locate`; the call does not count towards the call budget. Claude only |
+| `L4_INSPECT_LOCATE_MODEL` | `claude-haiku-5-5` | the model of that small call, always at effort `low` |
+| `L4_INSPECT_LOCATE_TOP_Z` | `0.82` | the world height, in metres, at which the top edges of the objects are assumed to lie (one picture has no depth; 0.82 fits the bowls of `stack_bowls`) |
 
 ## Notes
 

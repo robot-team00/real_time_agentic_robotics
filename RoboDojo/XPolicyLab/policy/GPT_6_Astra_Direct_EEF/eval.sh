@@ -66,6 +66,9 @@ fi
 if [[ "${L4_INSPECT_KEYPOSE_CHECK:-0}" != 0 ]]; then
     additional_info+=",check=${L4_INSPECT_KEYPOSE_CHECK},checker=${L4_INSPECT_KEYPOSE_CHECK_MODEL:-claude-opus-5-6}"
 fi
+if [[ "${L4_INSPECT_LOCATE_FIRST:-0}" != 0 ]]; then
+    additional_info+=",locate=${L4_INSPECT_LOCATE_MODEL:-claude-haiku-5-5}"
+fi
 
 cleanup() {
     if [[ -n "${SERVER_PID:-}" ]]; then
