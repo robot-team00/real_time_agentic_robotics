@@ -100,6 +100,8 @@ def resolve(answer: dict[str, Any], state: dict[str, float], jaws: dict[str, flo
         steps = [arguments["targets"]]
     end, events, told = dict(state), {}, dict(jaws)
     for step in steps or []:
+        if isinstance(step, dict) and isinstance(step.get("targets"), dict):
+            step = step["targets"]  # a checked keypose, with its expectation beside it
         for name, value in step.items() if isinstance(step, dict) else ():
             if not isinstance(value, (int, float)):
                 continue

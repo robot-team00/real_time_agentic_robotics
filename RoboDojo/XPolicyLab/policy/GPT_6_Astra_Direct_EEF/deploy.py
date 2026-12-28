@@ -11,6 +11,7 @@ from XPolicyLab.policy.GPT_6_Astra_Direct_EEF.inspect.policy import (
     InfrastructureFailure,
 )
 
+from .checked import CheckedKeyposePolicy, check_mode
 from .docs import eef_docs_from_joint_docs
 from .keyposes import KeyposeAgentPolicy, keypose_limit
 from .policy import EefAgentPolicy
@@ -45,6 +46,9 @@ def _planner(task_env: Any):
 
 def _policy_factory(*, action_spec, env, task_env):
     policy_class = KeyposeAgentPolicy if keypose_limit(env) else EefAgentPolicy
+    if check_mode(env) != "0":
+        # Without a sequence there is nothing to check in between; the policy says so.
+        policy_class = CheckedKeyposePolicy
     return policy_class(
         action_spec=replace(
             action_spec, docs=eef_docs_from_joint_docs(action_spec.docs)

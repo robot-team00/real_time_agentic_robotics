@@ -136,6 +136,8 @@ Planner overrides (environment):
 | `L4_INSPECT_DEPTH` | `off` | must stay `off` or unset |
 | `L4_INSPECT_AUDIT_LOG` | `0` | `1`: keep every model request, camera images and thinking blocks included, in `audit_requests.jsonl` next to the transcript (`inspect/audit_log.py`). `tools/audit_replay.py` asks them again, `tools/audit_analyze.py` compares the answers. Claude only. |
 | `L4_INSPECT_EEF_KEYPOSES` | `0` | `1` to `10`: `move_eef` takes up to this many keyposes per call, played without a look in between (`keyposes.py`); `0` keeps the stock single move |
+| `L4_INSPECT_KEYPOSE_CHECK` | `0` | `1`: with keyposes on, a short separate call at effort `low` looks at the pictures after every keypose but the last and lets the sequence go on or hands back to the model (`checked.py`). It gives no coordinates. Its answers are in the transcript, under the turn's `decision.checks`, and do not count towards the call budget; an episode makes at most 60. Claude only. `pass`: the control, the same prompt but no check, every sequence plays to its end |
+| `L4_INSPECT_KEYPOSE_CHECK_MODEL` | `claude-opus-5-6` | the model of that check |
 
 ## Notes
 

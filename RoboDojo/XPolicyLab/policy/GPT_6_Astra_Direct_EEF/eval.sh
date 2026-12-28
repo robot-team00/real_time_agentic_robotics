@@ -63,6 +63,9 @@ additional_info="condition=${condition},planner=${L4_INSPECT_PLANNER:-sonnet},mo
 if [[ "${L4_INSPECT_EEF_KEYPOSES:-0}" != 0 ]]; then
     additional_info+=",keyposes=${L4_INSPECT_EEF_KEYPOSES}"
 fi
+if [[ "${L4_INSPECT_KEYPOSE_CHECK:-0}" != 0 ]]; then
+    additional_info+=",check=${L4_INSPECT_KEYPOSE_CHECK},checker=${L4_INSPECT_KEYPOSE_CHECK_MODEL:-claude-opus-5-6}"
+fi
 
 cleanup() {
     if [[ -n "${SERVER_PID:-}" ]]; then

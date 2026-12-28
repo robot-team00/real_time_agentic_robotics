@@ -179,6 +179,7 @@ class FakeClaude:
         think_s: float = 0.0,
         log_path: str | None = None,
         reject_key: str | None = None,
+        fail_check: int = 0,
     ) -> None:
         if script not in SCRIPTS:
             raise ValueError(f"unknown script {script!r}; expected one of {SCRIPTS}")
@@ -187,6 +188,8 @@ class FakeClaude:
         self.think_s = think_s
         self.log_path = log_path
         self.reject_key = reject_key
+        self.fail_check = fail_check
+        self._checks = 0
         self.records: list[dict[str, Any]] = []
         self._lock = threading.Lock()
         self._signatures: dict[str, dict[str, Any]] = {}
@@ -227,6 +230,11 @@ class FakeClaude:
         effort = (request.get("output_config") or {}).get("effort")
         if effort is not None and effort not in EFFORT_LEVELS:
             raise bad(f"output_config.effort: Input should be one of {EFFORT_LEVELS}")
+        form = (request.get("output_config") or {}).get("format")
+        if form is not None and (
+            form.get("type") != "json_schema" or not isinstance(form.get("schema"), dict)
+        ):
+            raise bad("output_config.format: a json_schema with a schema is required")
         if request.get("speed") not in (None, "standard", "fast"):
             raise bad("speed: Input should be 'standard' or 'fast'")
         for index, tool in enumerate(request.get("tools") or []):
@@ -440,6 +448,15 @@ class FakeClaude:
             if "_z=" in text or "Joint state:" in text:
                 observed = text
                 break
+        if (request.get("output_config") or {}).get("format"):
+            # The check between two keyposes (checked.py).
+            self._checks += 1
+            status = (
+                "failed_or_unexpected" if self._checks == self.fail_check else "as_intended"
+            )
+            text = json.dumps({"seen": "Scripted stand-in, nothing was looked at.",
+                               "status": status})
+            return [{"type": "text", "text": text}], "end_turn", None
         opening, self._opened = not self._opened, True
         if self.script == "refuse":
             return [], "refusal", {
@@ -476,7 +493,11 @@ class FakeClaude:
             if "keyposes" in (schema.get("properties") or {}):
                 # Two half steps, so that a sequence is played.
                 halfway = {found[0]: round(float(found[1]) + step / 2, 4)}
-                arguments = {"keyposes": [halfway, target]}
+                poses = [halfway, target]
+                if "targets" in (schema["properties"]["keyposes"]["items"].get("properties") or {}):
+                    poses = [{"targets": pose, "expect": "the hand is a little higher"}
+                             for pose in poses]
+                arguments = {"keyposes": poses}
             else:
                 arguments = {"targets": target}
             arguments["note"] = "Scripted stand-in, no model: one small move."
@@ -540,7 +561,9 @@ class FakeClaude:
                     record["earlier_turns_unchanged"] = rendered[: len(head)] == head
                 else:
                     record["earlier_turns_unchanged"] = None
-                self._previous = rendered
+                if not (request.get("output_config") or {}).get("format"):
+                    # A picture check is a conversation of its own, between two turns.
+                    self._previous = rendered
                 last_thinking = self._check_thinking(request)
                 if self.script in ("overloaded", "stream-error") and not self._failed_once:
                     self._failed_once = True
@@ -752,9 +775,12 @@ def main() -> None:
     parser.add_argument("--log", default=None, help="append one JSON line per request here")
     parser.add_argument("--reject-key", default=None,
                         help="answer this key with HTTP 401, to rehearse a wrong key")
+    parser.add_argument("--fail-check", type=int, default=0,
+                        help="let this picture check between keyposes report a failure (1: the first)")
     args = parser.parse_args()
     fake = FakeClaude(script=args.script, moves=args.moves, think_s=args.think_s,
-                      log_path=args.log, reject_key=args.reject_key)
+                      log_path=args.log, reject_key=args.reject_key,
+                      fail_check=args.fail_check)
     server = serve(fake, args.host, args.port)
     host, port = server.server_address[:2]
     print(f"stand-in for the Claude Messages API on http://{host}:{port} "

@@ -664,6 +664,8 @@ def eval_one_episode(
                 if TASK_ENV.is_episode_end():
                     episode_end_mid_chunk = played < len(chunk.actions)
                     break
+                if not policy.keep_playing(action, executed):
+                    break
             policy.confirm_executed(played)
             execution_frame_end = video_frame_counts(TASK_ENV)
             decision = dict(chunk.meta.get("trace") or {})

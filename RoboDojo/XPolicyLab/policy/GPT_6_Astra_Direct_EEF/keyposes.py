@@ -9,6 +9,7 @@ move. Off (0) by default: the stock policy then runs with an unchanged prompt.
 Two rules keep a sequence safe. The whole sequence is planned before anything
 moves, so an unreachable keypose moves nothing. A gripper may be named only in
 the last keypose, so a grasp is always looked at before the robot goes on.
+``checked.py`` lifts the second rule, because it looks after every keypose.
 """
 
 from __future__ import annotations
@@ -42,11 +43,18 @@ def keypose_limit(env: Mapping[str, str]) -> int:
 class KeyposeAgentPolicy(EefAgentPolicy):
     """``EefAgentPolicy`` whose ``move_eef`` takes a list of keyposes."""
 
+    jaws_in_any_keypose = False
+
     def __init__(self, **kwargs: Any) -> None:
         self._max_keyposes = keypose_limit(kwargs.get("env") or {})
         if self._max_keyposes < 1:
             raise InfrastructureFailure(f"{SETTING} must be at least 1 for this policy")
         super().__init__(**kwargs)
+
+    def reset(self) -> None:
+        #: What each keypose of the sequence being played asks for, in order.
+        self._steps: list[dict[str, Any]] = []
+        super().reset()
 
     def _build_tools(self, action_spec: RoboDojoActionSpec) -> list[dict[str, Any]]:
         move, *others = super()._build_tools(action_spec)
@@ -82,12 +90,19 @@ class KeyposeAgentPolicy(EefAgentPolicy):
 
     def _system_message(self) -> str:
         intro, separator, notes = super()._system_message().partition("\n\nEmbodiment notes:")
+        return f"{intro} {self._sequence_text()}{separator}{notes}"
+
+    def _sequence_text(self) -> str:
         return (
-            f"{intro} One move_eef call may carry up to {self._max_keyposes} "
+            f"One move_eef call may carry up to {self._max_keyposes} "
             "keyposes, played in order with no observation in between. Put in one "
             "call what you can already decide from what you see, and end the call "
-            f"where you need to look again.{separator}{notes}"
+            "where you need to look again."
         )
+
+    def _read_keypose(self, raw: Any) -> tuple[Any, str, str | None]:
+        """The targets of one keypose, what is expected after it, and an error."""
+        return raw, "", None
 
     def _handle_motion(
         self, name: str, arguments: Mapping[str, Any], observation: Observation
@@ -105,16 +120,21 @@ class KeyposeAgentPolicy(EefAgentPolicy):
         target_poses: dict[str, np.ndarray] = {}
         actions: list[Action] = []
         records: list[dict[str, Any]] = []
+        steps: list[dict[str, Any]] = []
+        jaws = dict(self._gripper_goals)
+        told: dict[str, float] = {}
         grippers: dict[str, tuple[float, float]] = {}
         gripper_steps = 0
         for number, raw in enumerate(keyposes, start=1):
-            by_arm, error = self._parse_targets(raw)
+            targets, expect, error = self._read_keypose(raw)
+            if error is None:
+                by_arm, error = self._parse_targets(targets)
             if error:
                 return self._repair(f"keypose {number}: {error}")
             assert by_arm is not None
             last = number == len(keyposes)
             named = [arm for arm, axes in by_arm.items() if "gripper" in axes]
-            if named and not last:
+            if named and not last and not self.jaws_in_any_keypose:
                 return self._repair(
                     f"keypose {number} names {named[0]}_gripper, but only the last "
                     "keypose may move a gripper; end the call there and look first"
@@ -145,7 +165,10 @@ class KeyposeAgentPolicy(EefAgentPolicy):
                 paths[arm] = path
                 target_poses[arm] = target
             grippers = {
-                arm: (self._measured_gripper(observation, arm), by_arm[arm]["gripper"])
+                arm: (
+                    told.get(arm, self._measured_gripper(observation, arm)),
+                    by_arm[arm]["gripper"],
+                )
                 for arm in named
             }
             arm_steps = self._arm_steps(paths)
@@ -166,6 +189,8 @@ class KeyposeAgentPolicy(EefAgentPolicy):
                 data = self._held_action_data(observation)
                 for arm, held in joints.items():
                     data[f"{arm}_arm_joint_state"] = held.copy()
+                for arm, goal in jaws.items():
+                    data[f"{arm}_ee_joint_state"][:] = goal
                 for arm, waypoints in resampled.items():
                     data[f"{arm}_arm_joint_state"] = waypoints[min(index, arm_steps - 1)]
                 if index >= arm_steps:
@@ -174,13 +199,27 @@ class KeyposeAgentPolicy(EefAgentPolicy):
                 actions.append(Action(data=data))
             for arm, path in paths.items():
                 joints[arm] = np.asarray(path[-1], dtype=np.float32)
+            told.update({arm: float(goal) for arm, (_, goal) in grippers.items()})
+            jaws.update(told)
+            named_values = {
+                f"{arm}_{axis}": value
+                for arm in sorted(by_arm)
+                for axis, value in sorted(by_arm[arm].items())
+            }
+            if arm_steps + gripper_steps:
+                actions[-1] = Action(data=actions[-1].data, meta={"keypose_end": number})
+            steps.append(
+                {
+                    "named": named_values,
+                    "expect": expect,
+                    "target_poses": dict(target_poses),
+                    "jaws": dict(jaws),
+                }
+            )
             records.append(
                 {
-                    "named": {
-                        f"{arm}_{axis}": value
-                        for arm in sorted(by_arm)
-                        for axis, value in sorted(by_arm[arm].items())
-                    },
+                    "named": named_values,
+                    **({"expect": expect} if expect else {}),
                     "arm_waypoints": arm_steps,
                     "gripper_waypoints": gripper_steps,
                 }
@@ -188,10 +227,12 @@ class KeyposeAgentPolicy(EefAgentPolicy):
         if not actions:
             # Every named dimension already holds the value it was asked for.
             actions.append(Action(data=self._held_action_data(observation)))
-        actions[-1] = Action(data=actions[-1].data, meta={"chunk_final": True})
+        actions[-1] = Action(
+            data=actions[-1].data, meta={**actions[-1].meta, "chunk_final": True}
+        )
+        self._steps = steps
         self._last_targets = dict(target_poses)
-        for arm, (_, goal) in grippers.items():
-            self._gripper_goals[arm] = float(goal)
+        self._gripper_goals = jaws
         text = self._accepted_text(len(actions), gripper_steps, target_poses)
         if len(keyposes) > 1:
             text = text.replace(" waypoints", f" waypoints through {len(keyposes)} keyposes", 1)

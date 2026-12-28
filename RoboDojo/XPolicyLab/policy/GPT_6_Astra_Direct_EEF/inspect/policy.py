@@ -1535,6 +1535,11 @@ class JointAgentPolicy:
     def confirm_executed(self, played: int) -> None:
         del played
 
+    def keep_playing(self, action: Action, after: Observation) -> bool:
+        """Whether the chunk goes on after ``action``; asked with what is seen then."""
+        del action, after
+        return True
+
     @property
     def calls(self) -> int:
         return self._calls

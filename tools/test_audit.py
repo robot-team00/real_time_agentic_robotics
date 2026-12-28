@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Offline tests of the call audit and of the keypose policy. No key, no simulator.
 
-    python tools/test_audit.py KeyposeTest VerdictTest     (seconds)
+    python tools/test_audit.py KeyposeTest CheckedTest VerdictTest     (seconds)
     python tools/test_audit.py AuditLoopTest               (about 80 s: imports the SDK)
 """
 
@@ -26,6 +26,11 @@ from XPolicyLab.policy.GPT_6_Astra_Direct_EEF import pose  # noqa: E402
 from XPolicyLab.policy.GPT_6_Astra_Direct_EEF.inspect import audit_log  # noqa: E402
 from XPolicyLab.policy.GPT_6_Astra_Direct_EEF.inspect import policy as agent  # noqa: E402
 from XPolicyLab.policy.GPT_6_Astra_Direct_EEF.inspect.types import Observation  # noqa: E402
+from XPolicyLab.policy.GPT_6_Astra_Direct_EEF.checked import (  # noqa: E402
+    CHECK_LOG,
+    CheckedKeyposePolicy,
+    check_mode,
+)
 from XPolicyLab.policy.GPT_6_Astra_Direct_EEF.keyposes import (  # noqa: E402
     KeyposeAgentPolicy,
     keypose_limit,
@@ -152,6 +157,94 @@ class KeyposeTest(unittest.TestCase):
                 keypose_limit({"L4_INSPECT_EEF_KEYPOSES": bad})
 
 
+class CheckedTest(unittest.TestCase):
+    """The check between keyposes, with its answers given by hand."""
+
+    SEQUENCE = [
+        {"targets": {"right_z": 0.90}, "expect": "the hand is lower"},
+        {"targets": {"right_gripper": 0.0}, "expect": "the jaw holds the rim"},
+        {"targets": {"right_z": 0.95}, "expect": "the bowl is lifted"},
+        {"targets": {"right_gripper": 1.0}, "expect": "the bowl is let go"},
+    ]
+
+    def play(self, *answers, keyposes=None, **env):
+        """Play a sequence the way the episode loop does; returns what was played."""
+        settings = {"L4_INSPECT_EEF_KEYPOSES": "5", "L4_INSPECT_KEYPOSE_CHECK": "1", **env}
+        self.agent = CheckedKeyposePolicy(
+            planner=Planner(), action_spec=spec(), env={"ANTHROPIC_API_KEY": OFFLINE_KEY, **settings},
+            client=object())
+        self.asked = []
+
+        def check(number, step, before, after):
+            self.asked.append((number, before.step, after.step))
+            return {"status": answers[len(self.asked) - 1], "seen": "Seen."}
+
+        self.agent._check = check
+        self.outcome = self.agent._handle_motion(
+            "move_eef", {"keyposes": keyposes or self.SEQUENCE, "note": "n"}, observation(0))
+        self.agent._before = observation(0)
+        played = []
+        for number, action in enumerate(self.outcome.chunk.actions if self.outcome.chunk else (), 1):
+            played.append(action)
+            if not self.agent.keep_playing(action, observation(number)):
+                break
+        return played
+
+    def test_every_keypose_but_the_last_is_checked(self):
+        played = self.play(*["as_intended"] * 3)
+        self.assertEqual(len(played), len(self.outcome.chunk.actions))
+        self.assertEqual([number for number, _, _ in self.asked], [1, 2, 3])
+        # Each check compares with the pictures of the check before it.
+        self.assertEqual([before for _, before, _ in self.asked],
+                         [0, *(after for _, _, after in self.asked[:-1])])
+        jaw = [float(a.data["right_ee_joint_state"][0]) for a in played]
+        lifted = [a for a in played if a.data["right_ee_joint_state"][0] == 0.0]
+        self.assertEqual((jaw[0], jaw[-1]), (1.0, 1.0))
+        self.assertAlmostEqual(float(lifted[-1].data["right_arm_joint_state"][2]),
+                               float(pose.values_to_pose(values(z=0.95))[2]), places=5)
+
+    def test_a_reported_problem_drops_the_rest(self):
+        for answer in ("minor_deviation", "failed_or_unexpected", "check_failed"):
+            played = self.play("as_intended", answer)
+            self.assertLess(len(played), len(self.outcome.chunk.actions))
+            self.assertEqual(float(played[-1].data["right_ee_joint_state"][0]), 0.0)
+            # The jaw stays shut and the arrival report is about the move that was made.
+            self.assertEqual(self.agent._gripper_goals, {"right": 0.0})
+            self.assertAlmostEqual(float(self.agent._last_targets["right"][2]),
+                                   float(pose.values_to_pose(values(z=0.90))[2]), places=5)
+            text = self.agent._observation_message(observation(9))["content"][0]["text"]
+            self.assertIn("stopped after keypose 2 of 4", text)
+
+    def test_checks_run_out(self):
+        self.play(*["as_intended"] * 3)
+        del self.agent._check
+        self.agent._checks_made = 60
+        record = self.agent._check(1, self.agent._steps[0], observation(0), observation(1))
+        self.assertEqual((record["status"], record["error"]), ("check_failed", "60 checks made"))
+
+    def test_the_control_never_asks(self):
+        played = self.play(L4_INSPECT_KEYPOSE_CHECK="pass")
+        self.assertEqual((len(played), self.asked), (len(self.outcome.chunk.actions), []))
+
+    def test_only_checked_sequences_may_grasp_in_between(self):
+        plain = policy(Planner(), L4_INSPECT_EEF_KEYPOSES="5")
+        outcome = plain._handle_motion(
+            "move_eef", {"keyposes": [k["targets"] for k in self.SEQUENCE], "note": "n"}, observation(0))
+        self.assertIsNone(outcome.chunk)
+
+    def test_refusals_and_settings(self):
+        for keyposes, said in (([{"right_z": 0.9}], "`targets` and `expect`"),
+                               ([{"targets": {"right_z": 0.9}}], "`expect` must say")):
+            self.assertEqual(self.play(keyposes=keyposes), [])
+            self.assertIn(said, self.outcome.tool_result)
+        self.assertEqual(check_mode({}), "0")
+        with self.assertRaises(agent.InfrastructureFailure):
+            check_mode({"L4_INSPECT_KEYPOSE_CHECK": "yes"})
+        with self.assertRaises(agent.InfrastructureFailure):
+            CheckedKeyposePolicy(planner=Planner(), action_spec=spec(), client=object(),
+                                 env={"L4_INSPECT_KEYPOSE_CHECK": "1"})
+
+
 class VerdictTest(unittest.TestCase):
     STATE = {f"{arm}_{k}": v for arm in ("left", "right") for k, v in {**values(), "gripper": 1.0}.items()}
 
@@ -231,8 +324,8 @@ class Recorder(fake_claude_api.FakeClaude):
 
 
 class AuditLoopTest(unittest.TestCase):
-    def episode(self, **env):
-        self.fake = Recorder(script="lift", moves=3)
+    def episode(self, fail_check=0, **env):
+        self.fake = Recorder(script="lift", moves=3, fail_check=fail_check)
         server = fake_claude_api.serve(self.fake)
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
@@ -245,12 +338,19 @@ class AuditLoopTest(unittest.TestCase):
             "ROBODOJO_RUN_ID": "run", **env,
         }
         made = KeyposeAgentPolicy if keypose_limit(settings) else EefAgentPolicy
+        if check_mode(settings) != "0":
+            made = CheckedKeyposePolicy
         self.agent = made(planner=Planner(), action_spec=spec(), env=settings)
+        self.chunks = []
         z = 0.95
         for step in range(6):
             chunk = self.agent.act(observation(step, z=z))
+            self.chunks.append(chunk)
             if chunk.actions[0].meta.get("request_stop"):
                 break
+            for action in chunk.actions:
+                if not self.agent.keep_playing(action, observation(step, z=z + 0.01)):
+                    break
             z += 0.02
         self.agent.reset()
         return Path(folder.name) / "run" / "layout-unknown" / audit_log.FILE_NAME
@@ -307,6 +407,30 @@ class AuditLoopTest(unittest.TestCase):
         self.assertEqual({request["model"] for request in self.fake.requests}, {"claude-opus-5-6"})
         looks = audit_analyze.load_episode(path)["looks"]
         self.assertEqual([look["steps"] for look in looks], [2, 2, 2, 0])
+
+    def test_checks_through_the_whole_loop(self):
+        path = self.episode(fail_check=2, L4_INSPECT_AUDIT_LOG="1", L4_INSPECT_EEF_KEYPOSES="5",
+                            L4_INSPECT_KEYPOSE_CHECK="1", L4_INSPECT_MODEL="claude-opus-5-6")
+        self.assertEqual({record["status"] for record in self.fake.records}, {200})
+        checks = [r for r in self.fake.requests if r["output_config"].get("format")]
+        plans = [r for r in self.fake.requests if not r["output_config"].get("format")]
+        self.assertEqual((len(checks), len(plans)), (3, 4))
+        for request in checks:
+            self.assertEqual((len(request["messages"]), request["output_config"]["effort"]), (1, "low"))
+            blocks = request["messages"][0]["content"]
+            self.assertEqual(sum(b["type"] == "image" for b in blocks), 6)
+            self.assertIn("Expected after it: the hand is a little higher", blocks[0]["text"])
+            self.assertNotIn("tools", request)
+        said = [c["checks"][0]["status"] for c in (k.meta["trace"] for k in self.chunks[:3])]
+        self.assertEqual(said, ["as_intended", "failed_or_unexpected", "as_intended"])
+        reported = ["was stopped after keypose 1 of 2" in json.dumps(r["messages"][-1]) for r in plans]
+        self.assertEqual(reported, [False, False, True, False])
+        logged = [call for _, call in audit_log.load_requests(path.with_name(CHECK_LOG))]
+        self.assertEqual([call["check"]["status"] for call in logged], said)
+        self.assertNotIn(OFFLINE_KEY, path.with_name(CHECK_LOG).read_text())
+        looks = audit_analyze.load_episode(path)["looks"]
+        self.assertEqual([look["steps"] for look in looks], [2, 2, 2, 0])
+        self.assertTrue(all(look["full"][0]["moves"] for look in looks[:3]))
 
     def test_budget_stops_the_replay(self):
         path = self.episode(L4_INSPECT_AUDIT_LOG="1")
