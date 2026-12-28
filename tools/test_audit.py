@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import sys
+import re
 import tempfile
 import unittest
 from unittest import mock
@@ -552,6 +553,13 @@ class AuditLoopTest(unittest.TestCase):
                 self.assertEqual(len(told), 1)
                 self.assertIn("fixed opening move", told[0])
                 self.assertIn("left bowl: centre x -0.1", told[0])
+                # The model never sees the first pose, and the task ends only back there.
+                began = observation(0, z=0.95)
+                for label in pose.labels():
+                    arm, _, axis = label.partition("_")
+                    value = 1.0 if axis == "gripper" else pose.pose_to_values(began.state[f"{arm}_ee_pose"])[axis]
+                    said = re.search(rf"\b{label}=(-?\d+\.\d+)", told[0].split("before that move: ")[1])
+                    self.assertAlmostEqual(float(said[1]), value, places=2, msg=label)
                 self.assertEqual(json.dumps(request["messages"]).count("Measured from the first"), 1)
             self.assertIn("Arrival check for the previous", json.dumps(plans[0]["messages"]))
             self.assertEqual(self.agent.calls, 0)  # reset; the log has the four planning calls

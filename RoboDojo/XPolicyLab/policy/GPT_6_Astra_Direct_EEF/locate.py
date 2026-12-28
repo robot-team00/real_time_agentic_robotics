@@ -10,6 +10,9 @@ points at the objects in the first head picture, in pixels; code turns the pixel
 places with the camera's calibration. The planning model gets those places with its first
 observation, as text, once: the conversation is only ever added to.
 
+The model does not see the pose the arms began in, but tasks ask it to bring them back
+there. So it is told that pose too.
+
 The small call sees one picture and the task. It decides nothing. If it fails or finds
 nothing the planning model is told nothing and looks for itself, as the stock agent does.
 
@@ -28,6 +31,7 @@ from typing import Any
 
 import numpy as np
 
+from . import pose
 from .inspect import audit_log, claude_messages
 from .inspect.policy import (
     InfrastructureFailure,
@@ -59,7 +63,8 @@ OPENING = {
 }
 OPENING_TEXT = (
     "The robot has already played a fixed opening move: both tools were lifted and tilted "
-    "so that the hand cameras see the table."
+    "so that the hand cameras see the table. The pose the episode began in, and the one to "
+    "return to when the task asks for the starting pose, is the one before that move: {start}."
 )
 #: World x and y of the table, and the radii an answer may give, in metres.
 TABLE = ((-0.7, 0.7), (-0.6, 0.5))
@@ -187,6 +192,7 @@ class LocateFirst:
         self._started = False
         self._opened = False
         self._told = False
+        self._start = ""
         self._pointing: threading.Thread | None = None
         self._answer: dict[str, Any] = {}
         #: What came of the small call; in the transcript under the first turn's decision.
@@ -202,6 +208,7 @@ class LocateFirst:
             return super().act(observation)
         self._started = True
         self.prepare(observation)
+        self._start = self._pose_text(observation)
         self._start_pointing(observation)
         # The stock single move, whatever ``move_eef`` takes in the policy underneath.
         outcome = EefAgentPolicy._handle_motion(
@@ -341,7 +348,21 @@ class LocateFirst:
         return message
 
     def _opening_text(self) -> str:
-        return OPENING_TEXT if self._opened else ""
+        return OPENING_TEXT.format(start=self._start) if self._opened else ""
+
+    def _pose_text(self, observation: Observation) -> str:
+        """Both arms and jaws, by the names and in the units ``move_eef`` takes."""
+        measured = {arm: self._measured_values(observation, arm) for arm in pose.ARMS}
+        parts = []
+        for label in pose.labels():
+            arm, _, axis = label.partition("_")
+            if axis == "gripper":
+                parts.append(f"{label}={self._measured_gripper(observation, arm):.2f}")
+            elif measured[arm] is None:
+                raise InfrastructureFailure(f"RoboDojo reported no usable {arm}_ee_pose")
+            else:
+                parts.append(f"{label}={measured[arm][axis]:.{1 if axis in pose.ANGLE_AXES else 3}f}")
+        return ", ".join(parts)
 
     def _places_text(self) -> str:
         found = self._located.get("places")
