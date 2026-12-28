@@ -43,6 +43,15 @@ class SeedManager:
             self.seed_info[idx] = {"scene_layout": file_path}
 
         all_layout_ids = list(range(len(matching_files)))
+        # ROBODOJO_LAYOUTS=1,2 evaluates these layouts, in this order, instead of the first ones.
+        wanted = os.environ.get("ROBODOJO_LAYOUTS", "").strip()
+        if wanted:
+            chosen = [int(part) for part in wanted.split(",")]
+            missing = [s for s in chosen if s not in self.seed_info]
+            if missing or len(set(chosen)) != len(chosen):
+                raise ValueError(f"ROBODOJO_LAYOUTS={wanted}: need distinct layouts of 0..{len(matching_files) - 1}")
+            all_layout_ids = chosen
+            print(f"[SeedManager] ROBODOJO_LAYOUTS: {chosen}")
         excluded = (
             set(int(s) for s in (completed_layout_ids or []))
             | set(int(s) for s in (abandoned_layout_ids or []))

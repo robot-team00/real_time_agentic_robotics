@@ -162,7 +162,7 @@ class VerdictTest(unittest.TestCase):
         inside = audit_analyze.summarise(
             [audit_analyze.difference(a, b) for n, a in enumerate(full) for b in full[n + 1:]])
         across = audit_analyze.summarise([audit_analyze.difference(answer, b) for b in full])
-        return tuple(audit_analyze.verdict(across, inside, level) for level in audit_analyze.LEVELS)
+        return tuple(audit_analyze.verdict(across, inside, level) for level in ("action", "place"))
 
     def test_classes(self):
         low, lower, high = (self.answer(right_z=z) for z in (0.850, 0.842, 0.900))
@@ -180,6 +180,24 @@ class VerdictTest(unittest.TestCase):
         self.assertEqual(self.judge([low] * 3, self.answer(left_z=0.850))[0], "informative")
         self.assertEqual(self.judge([low] * 3, self.answer(right_z=0.85, left_z=0.85))[0], "informative")
 
+    def test_heading_tells_up_from_down(self):
+        up, down = self.answer(right_z=1.0), self.answer(right_z=0.9)
+        got = audit_analyze.difference(up, down)
+        self.assertEqual((got["action"], got["heading"]), (True, False))
+        self.assertTrue(audit_analyze.difference(up, self.answer(right_z=1.05, right_x=0.31))["heading"])
+
+    def test_partial(self):
+        both = self.answer(right_z=0.90, right_gripper=0.0, left_z=1.0)
+        self.assertTrue(audit_analyze.is_partial(self.answer(right_z=0.88, right_gripper=0.0), both))
+        for other in (
+            both,  # nothing left out
+            self.answer(right_z=0.90),  # the jaw does something else
+            self.answer(right_z=1.0, right_gripper=0.0),  # the other way
+            self.answer(),  # does nothing at all
+        ):
+            self.assertFalse(audit_analyze.is_partial(other, both))
+        self.assertFalse(audit_analyze.is_partial(both, self.answer(right_z=0.90, right_gripper=0.0)))
+
     def test_widening_an_open_jaw_is_no_event(self):
         told = {"right_gripper": 0.6}
         wider = audit_analyze.resolve(
@@ -196,7 +214,8 @@ class VerdictTest(unittest.TestCase):
             two = audit_analyze.resolve(
                 {"tool": "move_eef", "arguments": {name: [{"right_x": 0.35}, {"right_z": 0.9}]}}, self.STATE, {})
             self.assertEqual(audit_analyze.difference(one, two),
-                             {"action": True, "place": True, "mm": 0.0, "deg": 0.0})
+                             {"action": True, "heading": True, "place": True, "partial": False,
+                              "mm": 0.0, "deg": 0.0})
         held = audit_analyze.resolve(
             {"tool": "move_eef", "arguments": {"targets": {"right_gripper": 0.0}}},
             {**self.STATE, "right_gripper": 0.38}, {"right_gripper": 0.0})

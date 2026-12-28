@@ -45,7 +45,7 @@ cd "$ROBODOJO_ROOT/XPolicyLab"
 set +e
 # The placeholder takes the place of any real key in this command's environment, and the
 # address is on this machine: nothing of this run can reach the Claude API.
-EVAL_NUM=1 ROBODOJO_MAX_BASH_RETRIES=1 \
+EVAL_NUM="${EVAL_NUM:-1}" ROBODOJO_MAX_BASH_RETRIES=1 \
 L4_INSPECT_PLANNER="${L4_INSPECT_PLANNER:-sonnet}" \
 L4_INSPECT_BASE_URL="http://127.0.0.1:$port" \
 L4_INSPECT_TRACE_DIR="$out/traces" \

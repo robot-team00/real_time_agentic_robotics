@@ -14,14 +14,24 @@ Rules, fixed on 2026-12-28 before the ``expected`` arm was asked for the first t
   5 deg from where it is. A jaw is closed at 0.1 or less; widening an open one is no event.
 * They are the same **place** if they are the same action and each arm ends within
   5 mm and 5 deg near an object, or 15 mm and 15 deg in free space. Near an object: the
-  arm's jaw closes or opens, or it moves to a height below 0.86 m (the bowls' rims are
-  at 0.81 m; for another task set ``--near-z``).
+  arm's jaw closes or opens, or it moves to a height below ``--near-z``, which is 45 mm
+  above the rims of the bowls: 0.86 m on layout 0 of ``stack_bowls``, 0.87 m on layouts
+  1 and 2, whose bowls are 10 mm higher.
 * A look is **undetermined** if fewer than half of the pairs of full answers are the
   same: the model does not agree with itself. Otherwise it is **confirm** if at least
   half of the pairs (answer without, answer with the observation) are the same, and
   **informative** if not.
 
-Both levels are reported, by count and by the model time the looks took. Works for
+Added the same day, after the first ``expected`` answers and before the second and third
+episode were recorded. The rules above stay as they were:
+
+* Two answers have the same **heading** if they are the same action and each arm that
+  moves goes the same way, within 45 deg. The action alone takes up and down for the same.
+* An answer is **partial** if it leaves out what the other arm does at the same time:
+  for the arm it does use, jaw and heading are the same. Partial answers stay
+  "informative"; they are counted separately.
+
+All levels are reported, by count and by the model time the looks took. Works for
 ``targets`` (one move a call), ``keyposes`` and ``waypoints`` (several), and for
 tools that do not move.
 """
@@ -56,7 +66,8 @@ _POSITION = ("x", "y", "z")
 _ANGLES = ("pitch_deg", "roll_deg", "yaw_deg")
 CLOSED_JAW = 0.1
 MOVED_MM, MOVED_DEG = 10.0, 5.0
-LEVELS = ("action", "place")
+LEVELS = ("action", "heading", "place")
+SAME_WAY = 0.7071  # cosine of 45 deg
 CLASSES = ("confirm", "informative", "undetermined")
 
 
@@ -105,7 +116,7 @@ def resolve(answer: dict[str, Any], state: dict[str, float], jaws: dict[str, flo
         if gap is not None and (gap[0] > MOVED_MM or gap[1] > MOVED_DEG):
             moves.add(arm)
     return {"tool": answer["tool"], "end": end, "events": events, "jaws": told,
-            "moves": moves, "steps": len(steps or [])}
+            "moves": moves, "from": dict(state), "steps": len(steps or [])}
 
 
 def _apart(a: dict[str, float], b: dict[str, float], arm: str) -> tuple[float, float] | None:
@@ -115,6 +126,34 @@ def _apart(a: dict[str, float], b: dict[str, float], arm: str) -> tuple[float, f
     ends = [np.array([side[f"{arm}_{axis}"] for axis in _POSITION]) for side in (a, b)]
     turns = [pose.angles_to_quat(*(side[f"{arm}_{axis}"] for axis in _ANGLES)) for side in (a, b)]
     return float(np.linalg.norm(ends[0] - ends[1])) * 1000.0, pose.orientation_error_deg(*turns)
+
+
+def _same_way(a: dict[str, Any], b: dict[str, Any], arm: str) -> bool:
+    """Whether an arm goes the same way in both answers; turning on the spot is no way."""
+    ways = [
+        np.array([side["end"][f"{arm}_{axis}"] - side["from"][f"{arm}_{axis}"] for axis in _POSITION])
+        for side in (a, b)
+    ]
+    far = [float(np.linalg.norm(way)) * 1000.0 > MOVED_MM for way in ways]
+    if not all(far):
+        return not any(far)
+    return float(ways[0] @ ways[1]) >= SAME_WAY * float(np.linalg.norm(ways[0]) * np.linalg.norm(ways[1]))
+
+
+def _uses(answer: dict[str, Any]) -> set[str]:
+    """The arms an answer moves or whose jaw it closes or opens."""
+    return answer["moves"] | {name.removesuffix("_gripper") for name in answer["events"]}
+
+
+def is_partial(a: dict[str, Any], b: dict[str, Any]) -> bool:
+    """Whether ``a`` does what ``b`` does with one arm and leaves out the other."""
+    used = _uses(a)
+    return a["tool"] == b["tool"] and bool(used) and used < _uses(b) and all(
+        a["events"].get(f"{arm}_gripper") == b["events"].get(f"{arm}_gripper")
+        and (arm in a["moves"]) == (arm in b["moves"])
+        and (arm not in a["moves"] or _same_way(a, b, arm))
+        for arm in used
+    )
 
 
 def difference(a: dict[str, Any], b: dict[str, Any], rules: Rules = Rules()) -> dict[str, Any]:
@@ -133,14 +172,15 @@ def difference(a: dict[str, Any], b: dict[str, Any], rules: Rules = Rules()) -> 
         place = place and gap[0] <= (rules.near_mm if near else rules.free_mm)
         place = place and gap[1] <= (rules.near_deg if near else rules.free_deg)
         position, angle = max(position, gap[0]), max(angle, gap[1])
-    return {"action": action, "place": place, "mm": position, "deg": angle}
+    heading = action and all(_same_way(a, b, arm) for arm in a["moves"])
+    return {"action": action, "heading": heading, "place": place, "partial": is_partial(a, b),
+            "mm": position, "deg": angle}
 
 
 def summarise(pairs: list[dict[str, Any]]) -> dict[str, Any]:
     alike = [pair for pair in pairs if pair["action"]]
     return {
-        "action": sum(pair["action"] for pair in pairs) / len(pairs),
-        "place": sum(pair["place"] for pair in pairs) / len(pairs),
+        **{key: sum(pair[key] for pair in pairs) / len(pairs) for key in (*LEVELS, "partial")},
         "mm": median(pair["mm"] for pair in alike) if alike else None,
         "deg": median(pair["deg"] for pair in alike) if alike else None,
     }
@@ -251,6 +291,11 @@ def analyse(paths: list[Path], rules: Rules = Rules()) -> dict[str, Any]:
                     "looks": len(rows), "share": len(rows) / len(judged),
                     "time_share": sum(row["latency_s"] for row in rows) / time_s,
                 }
+        summary["partial"] = [
+            [row["episode"], row["call_index"]] for row in judged
+            if row["without"][arm]["class"]["action"] == "informative"
+            and row["without"][arm]["partial"] >= 0.5
+        ]
         result["arms"][arm] = summary
     if len(calls) >= 8:
         # L = a + b * output tokens + c * request size
@@ -281,25 +326,27 @@ def show(result: dict[str, Any]) -> None:
         fit = result["latency_fit"]
         print(f"latency = {fit['fixed_s']:.2f} s + {fit['s_per_output_token'] * 1000:.2f} ms/token "
               f"+ {fit['s_per_mb']:.2f} s/MB, R2 {fit['r2'] if fit['r2'] is None else round(fit['r2'], 3)}")
-    print("\nsame action / same place, share of pairs, and the median distance of same actions")
-    print("ep call phase      lat |      repeated       | " + " | ".join(f"{arm:^34}" for arm in result["arms"]))
+    print("\nsame action / heading / place, share of pairs, and the median distance of same actions")
+    print("ep call phase      lat |         repeated         | "
+          + " | ".join(f"{arm:^38}" for arm in result["arms"]))
 
     def rates(side: dict[str, Any] | None) -> str:
         if side is None:
-            return " " * 19
+            return " " * 24
         far = "-" if side["mm"] is None else f"{side['mm']:.0f} mm"
-        return f"{side['action']:.2f}/{side['place']:.2f} {far:>7}  "
+        return "/".join(f"{side[level]:.2f}" for level in LEVELS) + f" {far:>7}  "
 
     for row in result["looks"]:
         cells = []
         for arm in result["arms"]:
             got = row["without"].get(arm)
-            kinds = "" if got is None else "/".join(got["class"][level][:7] for level in LEVELS)
-            cells.append(f"{rates(got)}{kinds:<15}")
+            kinds = "" if got is None else "/".join(got["class"][level][:4] for level in LEVELS)
+            cells.append(f"{rates(got)}{kinds:<14}")
         print(f"{row['episode']:>2} {row['call_index']:>4} {row['phase']:<8} {row['latency_s']:>5.1f} | "
               f"{rates(row['full'])} | " + " | ".join(cells))
     for arm, got in result["arms"].items():
-        print(f"\n{arm}: {got['looks']} looks judged")
+        print(f"\n{arm}: {got['looks']} looks judged; informative by action but partial "
+              f"(episode, call): {got['partial']}")
         for level in LEVELS:
             part = got[level]
             print(f"  same {level}: {part['same_with_and_without']:.0%} of pairs with and without the "
