@@ -1,23 +1,29 @@
 #!/usr/bin/env python3
 """What did each look buy? Classify the looks of recorded and replayed episodes.
 
-    python tools/audit_analyze.py <audit_requests.jsonl> ... [--tol-mm 5] [--json out.json]
+    python tools/audit_analyze.py <audit_requests.jsonl> ... [--json out.json]
 
 For every look it compares the answers given with the full observation (the
 recorded one and the ``full`` replays) with those given without it
-(``audit_replay.py``), separately for each arm that withholds something:
+(``audit_replay.py``), separately for each arm that withholds something.
 
-    confirm       without the observation the answer is the same, within the
-                  tolerance, and the full answers agree among themselves as well
-    informative   it differs, by more than the tolerance and by more than full
-                  answers differ from each other (95th percentile over all looks)
-    undetermined  neither can be shown. Not a confirmation: noise alone would
-                  otherwise turn every look into one
+Rules, fixed on 2026-12-28 before the ``expected`` arm was asked for the first time:
 
-Two answers are the same if they use the same tool, move the same grippers the
-same way and end at the same place. The share of confirming looks is reported by
-count and by the model time they took. Works for ``targets`` (one move a call),
-``keyposes`` and ``waypoints`` (several), and for tools that do not move.
+* Two answers are the same **action** if they use the same tool, close and open the
+  same jaws, and move the same arms. An arm moves if its target is more than 10 mm or
+  5 deg from where it is. A jaw is closed at 0.1 or less; widening an open one is no event.
+* They are the same **place** if they are the same action and each arm ends within
+  5 mm and 5 deg near an object, or 15 mm and 15 deg in free space. Near an object: the
+  arm's jaw closes or opens, or it moves to a height below 0.86 m (the bowls' rims are
+  at 0.81 m; for another task set ``--near-z``).
+* A look is **undetermined** if fewer than half of the pairs of full answers are the
+  same: the model does not agree with itself. Otherwise it is **confirm** if at least
+  half of the pairs (answer without, answer with the observation) are the same, and
+  **informative** if not.
+
+Both levels are reported, by count and by the model time the looks took. Works for
+``targets`` (one move a call), ``keyposes`` and ``waypoints`` (several), and for
+tools that do not move.
 """
 
 from __future__ import annotations
@@ -26,6 +32,7 @@ import argparse
 import json
 import re
 import sys
+from dataclasses import asdict, dataclass
 from itertools import combinations, product
 from pathlib import Path
 from statistics import median
@@ -47,7 +54,19 @@ _STATE_LINE = re.compile(
 )
 _POSITION = ("x", "y", "z")
 _ANGLES = ("pitch_deg", "roll_deg", "yaw_deg")
-_CONTROL_HZ = 25.0
+CLOSED_JAW = 0.1
+MOVED_MM, MOVED_DEG = 10.0, 5.0
+LEVELS = ("action", "place")
+CLASSES = ("confirm", "informative", "undetermined")
+
+
+@dataclass(frozen=True)
+class Rules:
+    near_mm: float = 5.0
+    near_deg: float = 5.0
+    free_mm: float = 15.0
+    free_deg: float = 15.0
+    near_z: float = 0.86
 
 
 def measured_state(request: dict[str, Any]) -> dict[str, float]:
@@ -59,7 +78,7 @@ def measured_state(request: dict[str, Any]) -> dict[str, float]:
 
 
 def resolve(answer: dict[str, Any], state: dict[str, float], jaws: dict[str, float]) -> dict[str, Any]:
-    """Where an answer would leave the arms, and what it does to the grippers.
+    """Where an answer would leave the arms, which arms it moves, what the jaws do.
 
     A dimension that is not named holds its measured value, as in the agent.
     ``jaws`` is what each gripper was last told, so that naming it again is no event.
@@ -74,54 +93,64 @@ def resolve(answer: dict[str, Any], state: dict[str, float], jaws: dict[str, flo
             if not isinstance(value, (int, float)):
                 continue
             if name.endswith("_gripper"):
-                change = value - told.get(name, state.get(name, 1.0))
-                if abs(change) > 0.05:
-                    events[name] = "close" if change < 0 else "open"
+                was_closed = told.get(name, state.get(name, 1.0)) <= CLOSED_JAW
+                if was_closed != (value <= CLOSED_JAW):
+                    events[name] = "open" if was_closed else "close"
                 told[name] = float(value)
             else:
                 end[name] = float(value)
-    return {"tool": answer["tool"], "end": end, "events": events, "jaws": told,
-            "steps": len(steps or [])}
-
-
-def difference(a: dict[str, Any], b: dict[str, Any]) -> dict[str, Any]:
-    """Same event or not, and how far apart the two end poses are (worse arm)."""
-    same = a["tool"] == b["tool"] and a["events"] == b["events"]
-    position = angle = 0.0
+    moves = set()
     for arm in pose.ARMS:
-        if not all(f"{arm}_{axis}" in side["end"] for side in (a, b) for axis in _POSITION + _ANGLES):
+        gap = _apart(end, state, arm)
+        if gap is not None and (gap[0] > MOVED_MM or gap[1] > MOVED_DEG):
+            moves.add(arm)
+    return {"tool": answer["tool"], "end": end, "events": events, "jaws": told,
+            "moves": moves, "steps": len(steps or [])}
+
+
+def _apart(a: dict[str, float], b: dict[str, float], arm: str) -> tuple[float, float] | None:
+    """Distance in mm and angle in deg between two poses of one arm."""
+    if not all(f"{arm}_{axis}" in side for side in (a, b) for axis in _POSITION + _ANGLES):
+        return None
+    ends = [np.array([side[f"{arm}_{axis}"] for axis in _POSITION]) for side in (a, b)]
+    turns = [pose.angles_to_quat(*(side[f"{arm}_{axis}"] for axis in _ANGLES)) for side in (a, b)]
+    return float(np.linalg.norm(ends[0] - ends[1])) * 1000.0, pose.orientation_error_deg(*turns)
+
+
+def difference(a: dict[str, Any], b: dict[str, Any], rules: Rules = Rules()) -> dict[str, Any]:
+    """Same action or not, same place or not, and how far apart (the worse arm)."""
+    action = a["tool"] == b["tool"] and a["events"] == b["events"] and a["moves"] == b["moves"]
+    place, position, angle = action, 0.0, 0.0
+    for arm in pose.ARMS:
+        gap = _apart(a["end"], b["end"], arm)
+        if gap is None:
             continue
-        ends = [np.array([side["end"][f"{arm}_{axis}"] for axis in _POSITION]) for side in (a, b)]
-        turns = [
-            pose.angles_to_quat(*(side["end"][f"{arm}_{axis}"] for axis in _ANGLES)) for side in (a, b)
-        ]
-        position = max(position, float(np.linalg.norm(ends[0] - ends[1])) * 1000.0)
-        angle = max(angle, pose.orientation_error_deg(*turns))
-    return {"same_event": same, "mm": position, "deg": angle}
+        near = any(
+            f"{arm}_gripper" in side["events"]
+            or (arm in side["moves"] and side["end"][f"{arm}_z"] < rules.near_z)
+            for side in (a, b)
+        )
+        place = place and gap[0] <= (rules.near_mm if near else rules.free_mm)
+        place = place and gap[1] <= (rules.near_deg if near else rules.free_deg)
+        position, angle = max(position, gap[0]), max(angle, gap[1])
+    return {"action": action, "place": place, "mm": position, "deg": angle}
 
 
 def summarise(pairs: list[dict[str, Any]]) -> dict[str, Any]:
-    agree = [pair for pair in pairs if pair["same_event"]]
+    alike = [pair for pair in pairs if pair["action"]]
     return {
-        "event_agreement": len(agree) / len(pairs),
-        "mm": median(pair["mm"] for pair in agree) if agree else None,
-        "deg": median(pair["deg"] for pair in agree) if agree else None,
+        "action": sum(pair["action"] for pair in pairs) / len(pairs),
+        "place": sum(pair["place"] for pair in pairs) / len(pairs),
+        "mm": median(pair["mm"] for pair in alike) if alike else None,
+        "deg": median(pair["deg"] for pair in alike) if alike else None,
     }
 
 
-def verdict(arm: dict[str, Any], full: dict[str, Any], floor: dict[str, float],
-            tol_mm: float, tol_deg: float) -> tuple[str, str | None]:
-    """``(class, what changed)`` for one look and one arm."""
-    if full["event_agreement"] <= 0.5:
-        return "undetermined", None
-    if arm["event_agreement"] <= 0.5:
-        return "informative", "event"
-    within = lambda side: side["mm"] <= tol_mm and side["deg"] <= tol_deg  # noqa: E731
-    if within(arm):
-        return ("confirm", None) if within(full) else ("undetermined", None)
-    if arm["mm"] > max(tol_mm, floor["mm"]) or arm["deg"] > max(tol_deg, floor["deg"]):
-        return "informative", "pose"
-    return "undetermined", None
+def verdict(without: dict[str, Any], full: dict[str, Any], level: str) -> str:
+    """The class of one look for one arm, at the level ``action`` or ``place``."""
+    if full[level] < 0.5:
+        return "undetermined"
+    return "confirm" if without[level] >= 0.5 else "informative"
 
 
 def load_episode(path: Path) -> dict[str, Any]:
@@ -178,67 +207,51 @@ def load_episode(path: Path) -> dict[str, Any]:
     return {"path": str(path), "model": model, "calls": calls, "looks": looks}
 
 
-def percentile(values: list[float]) -> float:
-    return float(np.percentile(values, 95)) if values else 0.0
-
-
-def analyse(paths: list[Path], tol_mm: float, tol_deg: float) -> dict[str, Any]:
+def analyse(paths: list[Path], rules: Rules = Rules()) -> dict[str, Any]:
     episodes = [load_episode(path) for path in paths]
     models = {episode["model"] for episode in episodes}
     if len(models) > 1:
         raise SystemExit(f"one model at a time: these logs hold {', '.join(sorted(models))}")
-    looks = [dict(look, episode=n) for n, episode in enumerate(episodes) for look in episode["looks"]]
-    noise = []
-    for look in looks:
-        pairs = [difference(a, b) for a, b in combinations(look["full"], 2)]
-        look["noise"] = summarise(pairs) if pairs else None
-        noise += [pair for pair in pairs if pair["same_event"]]
-    floor = {"mm": percentile([p["mm"] for p in noise]), "deg": percentile([p["deg"] for p in noise])}
-    result: dict[str, Any] = {
-        "model": models.pop(), "episodes": len(episodes), "tolerance": {"mm": tol_mm, "deg": tol_deg},
-        "noise": {
-            "pairs": len(noise),
-            "median_mm": median([p["mm"] for p in noise]) if noise else None,
-            "p95_mm": floor["mm"], "p95_deg": floor["deg"],
-        },
-        "arms": {}, "looks": [],
-    }
-    for look in looks:
-        row = {key: look[key] for key in ("episode", "call_index", "phase", "tool", "steps", "latency_s")}
-        row["noise"], row["verdicts"] = look["noise"], {}
-        for arm, answers in look["arms"].items():
-            if look["noise"] is None:
-                continue
-            compared = summarise([difference(a, b) for a, b in product(answers, look["full"])])
-            kind, changed = verdict(compared, look["noise"], floor, tol_mm, tol_deg)
-            row["verdicts"][arm] = {"class": kind, "changed": changed, **compared}
-        result["looks"].append(row)
-    for arm in WITHHELD:
-        judged = [row for row in result["looks"] if arm in row["verdicts"]]
-        if not judged:
-            continue
-        time_s = sum(row["latency_s"] for row in judged)
-        shares = {}
-        for kind in ("confirm", "informative", "undetermined"):
-            rows = [row for row in judged if row["verdicts"][arm]["class"] == kind]
-            shares[kind] = {
-                "looks": len(rows), "share": len(rows) / len(judged),
-                "time_share": sum(row["latency_s"] for row in rows) / time_s,
-            }
-        changed = [row["verdicts"][arm]["changed"] for row in judged]
-        result["arms"][arm] = {
-            "looks": len(judged), **shares,
-            "changed": {"event": changed.count("event"), "pose": changed.count("pose")},
-        }
-    both = [row["verdicts"] for row in result["looks"] if {"blind", "blind-b"} <= set(row["verdicts"])]
-    if both:
-        result["wording_agreement"] = sum(
-            row["blind"]["class"] == row["blind-b"]["class"] for row in both
-        ) / len(both)
     calls = [call for episode in episodes for call in episode["calls"]]
     total = {key: sum(call[key] or 0.0 for call in calls)
              for key in ("latency_s", "first_event_s", "thinking_s", "tool_s", "cost_usd")}
-    result["calls"] = {"count": len(calls), **total}
+    again = [call["latency_s"] for call in calls if not call["look"]]
+    result: dict[str, Any] = {
+        "model": models.pop(), "episodes": len(episodes), "rules": asdict(rules),
+        "calls": {"count": len(calls), **total,
+                  "without_new_observation": {"count": len(again), "latency_s": sum(again)}},
+        "arms": {}, "looks": [],
+    }
+    for n, episode in enumerate(episodes):
+        for look in episode["looks"]:
+            row = {"episode": n, **{key: look[key] for key in
+                                    ("call_index", "phase", "tool", "steps", "latency_s")}}
+            pairs = [difference(a, b, rules) for a, b in combinations(look["full"], 2)]
+            row["full"], row["without"] = summarise(pairs) if pairs else None, {}
+            for arm, answers in look["arms"].items() if pairs else ():
+                compared = summarise([difference(a, b, rules) for a, b in product(answers, look["full"])])
+                row["without"][arm] = {
+                    **compared, "class": {level: verdict(compared, row["full"], level) for level in LEVELS}
+                }
+            result["looks"].append(row)
+    for arm in WITHHELD:
+        judged = [row for row in result["looks"] if arm in row["without"]]
+        if not judged:
+            continue
+        time_s = sum(row["latency_s"] for row in judged)
+        summary: dict[str, Any] = {"looks": len(judged)}
+        for level in LEVELS:
+            summary[level] = {
+                "same_with_and_without": sum(row["without"][arm][level] for row in judged) / len(judged),
+                "same_when_repeated": sum(row["full"][level] for row in judged) / len(judged),
+            }
+            for kind in CLASSES:
+                rows = [row for row in judged if row["without"][arm]["class"][level] == kind]
+                summary[level][kind] = {
+                    "looks": len(rows), "share": len(rows) / len(judged),
+                    "time_share": sum(row["latency_s"] for row in rows) / time_s,
+                }
+        result["arms"][arm] = summary
     if len(calls) >= 8:
         # L = a + b * output tokens + c * request size
         x = np.array([[1.0, call["output_tokens"], call["request_mb"]] for call in calls])
@@ -256,51 +269,54 @@ def analyse(paths: list[Path], tol_mm: float, tol_deg: float) -> dict[str, Any]:
 
 
 def show(result: dict[str, Any]) -> None:
-    noise, calls = result["noise"], result["calls"]
+    calls = result["calls"]
     print(f"{result['model']}: {result['episodes']} episodes, {calls['count']} calls, "
           f"{len(result['looks'])} looks, ${calls['cost_usd']:.2f} for the episodes")
     print(f"model time {calls['latency_s']:.1f} s = first event {calls['first_event_s']:.1f} "
           f"+ thinking {calls['thinking_s']:.1f} + tool call {calls['tool_s']:.1f} (+ rest)")
+    again = calls["without_new_observation"]
+    print(f"calls without a new observation (the move before was refused): {again['count']}, "
+          f"{again['latency_s']:.1f} s")
     if "latency_fit" in result:
         fit = result["latency_fit"]
         print(f"latency = {fit['fixed_s']:.2f} s + {fit['s_per_output_token'] * 1000:.2f} ms/token "
               f"+ {fit['s_per_mb']:.2f} s/MB, R2 {fit['r2'] if fit['r2'] is None else round(fit['r2'], 3)}")
-    if noise["pairs"]:
-        print(f"same question again: median {noise['median_mm']:.1f} mm, 95th percentile "
-              f"{noise['p95_mm']:.1f} mm and {noise['p95_deg']:.1f} deg ({noise['pairs']} pairs); "
-              f"tolerance {result['tolerance']['mm']:g} mm, {result['tolerance']['deg']:g} deg")
-    print("\nep call phase    steps   lat  noise mm | " + " | ".join(f"{arm:^24}" for arm in result["arms"]))
+    print("\nsame action / same place, share of pairs, and the median distance of same actions")
+    print("ep call phase      lat |      repeated       | " + " | ".join(f"{arm:^34}" for arm in result["arms"]))
+
+    def rates(side: dict[str, Any] | None) -> str:
+        if side is None:
+            return " " * 19
+        far = "-" if side["mm"] is None else f"{side['mm']:.0f} mm"
+        return f"{side['action']:.2f}/{side['place']:.2f} {far:>7}  "
+
     for row in result["looks"]:
-        own = row["noise"]["mm"] if row["noise"] else None
         cells = []
         for arm in result["arms"]:
-            got = row["verdicts"].get(arm)
-            if got is None:
-                cells.append(f"{'-':^24}")
-                continue
-            far = "" if got["mm"] is None else f"{got['mm']:.0f} mm"
-            cells.append(f"{got['class']:<12} {got['changed'] or '':<5} {far:>5}")
-        print(f"{row['episode']:>2} {row['call_index']:>4} {row['phase']:<8} {row['steps']:>5} "
-              f"{row['latency_s']:>5.1f} {'-' if own is None else format(own, '.1f'):>9} | " + " | ".join(cells))
+            got = row["without"].get(arm)
+            kinds = "" if got is None else "/".join(got["class"][level][:7] for level in LEVELS)
+            cells.append(f"{rates(got)}{kinds:<15}")
+        print(f"{row['episode']:>2} {row['call_index']:>4} {row['phase']:<8} {row['latency_s']:>5.1f} | "
+              f"{rates(row['full'])} | " + " | ".join(cells))
     for arm, got in result["arms"].items():
         print(f"\n{arm}: {got['looks']} looks judged")
-        for kind in ("confirm", "informative", "undetermined"):
-            part = got[kind]
-            print(f"  {kind:<12} {part['looks']:>3}  {part['share']:>4.0%} of looks, "
-                  f"{part['time_share']:>4.0%} of their model time")
-        print(f"  what changed: {got['changed']['event']} event, {got['changed']['pose']} pose")
-    if "wording_agreement" in result:
-        print(f"\nblind and blind-b agree on {result['wording_agreement']:.0%} of looks")
+        for level in LEVELS:
+            part = got[level]
+            print(f"  same {level}: {part['same_with_and_without']:.0%} of pairs with and without the "
+                  f"observation, {part['same_when_repeated']:.0%} when only repeated")
+            for kind in CLASSES:
+                print(f"    {kind:<12} {part[kind]['looks']:>3}  {part[kind]['share']:>4.0%} of looks, "
+                      f"{part[kind]['time_share']:>4.0%} of their model time")
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("logs", nargs="+", type=Path)
-    parser.add_argument("--tol-mm", type=float, default=5.0)
-    parser.add_argument("--tol-deg", type=float, default=5.0)
+    for name, default in asdict(Rules()).items():
+        parser.add_argument(f"--{name.replace('_', '-')}", type=float, default=default)
     parser.add_argument("--json", type=Path)
     args = parser.parse_args()
-    result = analyse(args.logs, args.tol_mm, args.tol_deg)
+    result = analyse(args.logs, Rules(**{name: getattr(args, name) for name in asdict(Rules())}))
     show(result)
     if args.json:
         args.json.write_text(json.dumps(result, indent=1), encoding="utf-8")

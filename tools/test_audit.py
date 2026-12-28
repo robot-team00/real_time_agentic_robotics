@@ -158,28 +158,45 @@ class VerdictTest(unittest.TestCase):
     def answer(self, tool="move_eef", **targets):
         return audit_analyze.resolve({"tool": tool, "arguments": {"targets": targets}}, self.STATE, {})
 
-    def judge(self, full, arm, floor=0.0):
-        pairs = lambda left, right: audit_analyze.summarise(  # noqa: E731
-            [audit_analyze.difference(a, b) for a in left for b in right])
-        return audit_analyze.verdict(pairs(arm, full), pairs(full[:1], full[1:]),
-                                     {"mm": floor, "deg": 0.0}, 5.0, 5.0)
+    def judge(self, full, answer):
+        inside = audit_analyze.summarise(
+            [audit_analyze.difference(a, b) for n, a in enumerate(full) for b in full[n + 1:]])
+        across = audit_analyze.summarise([audit_analyze.difference(answer, b) for b in full])
+        return tuple(audit_analyze.verdict(across, inside, level) for level in audit_analyze.LEVELS)
 
     def test_classes(self):
-        near, far = self.answer(right_z=0.900), self.answer(right_z=0.930)
-        self.assertEqual(self.judge([near, near], [near]), ("confirm", None))
-        self.assertEqual(self.judge([near, near], [far]), ("informative", "pose"))
-        # Full answers that differ by 30 mm themselves prove nothing either way.
-        self.assertEqual(self.judge([near, far], [near], floor=30.0)[0], "undetermined")
-        self.assertEqual(self.judge([near, near], [far], floor=40.0)[0], "undetermined")
-        closing = self.answer(right_z=0.900, right_gripper=0.0)
-        self.assertEqual(self.judge([near, near], [closing]), ("informative", "event"))
+        low, lower, high = (self.answer(right_z=z) for z in (0.850, 0.842, 0.900))
+        self.assertEqual(self.judge([low] * 3, low), ("confirm", "confirm"))
+        # 8 mm: too far near the bowls, close enough in free space.
+        self.assertEqual(self.judge([low] * 3, lower), ("confirm", "informative"))
+        self.assertEqual(self.judge([high] * 3, self.answer(right_z=0.908)), ("confirm", "confirm"))
+        self.assertEqual(self.judge([low] * 3, high), ("confirm", "informative"))
+        # Full answers that end in three places prove nothing about the place.
+        spread = [low, high, self.answer(right_z=1.0)]
+        self.assertEqual(self.judge(spread, low), ("confirm", "undetermined"))
+        closing = self.answer(right_z=0.850, right_gripper=0.0)
+        self.assertEqual(self.judge([low] * 3, closing), ("informative", "informative"))
+        # The other arm, or one arm more, is another action.
+        self.assertEqual(self.judge([low] * 3, self.answer(left_z=0.850))[0], "informative")
+        self.assertEqual(self.judge([low] * 3, self.answer(right_z=0.85, left_z=0.85))[0], "informative")
+
+    def test_widening_an_open_jaw_is_no_event(self):
+        told = {"right_gripper": 0.6}
+        wider = audit_analyze.resolve(
+            {"tool": "move_eef", "arguments": {"targets": {"right_gripper": 1}}}, self.STATE, told)
+        self.assertEqual(wider["events"], {})
+        opened = audit_analyze.resolve(
+            {"tool": "move_eef", "arguments": {"targets": {"right_gripper": 0.2}}}, self.STATE,
+            {"right_gripper": 0.0})
+        self.assertEqual(opened["events"], {"right_gripper": "open"})
 
     def test_sequences_and_repeated_jaw_commands(self):
         one = self.answer(right_z=0.9, right_x=0.35)
         for name in ("keyposes", "waypoints"):
             two = audit_analyze.resolve(
                 {"tool": "move_eef", "arguments": {name: [{"right_x": 0.35}, {"right_z": 0.9}]}}, self.STATE, {})
-            self.assertEqual(audit_analyze.difference(one, two), {"same_event": True, "mm": 0.0, "deg": 0.0})
+            self.assertEqual(audit_analyze.difference(one, two),
+                             {"action": True, "place": True, "mm": 0.0, "deg": 0.0})
         held = audit_analyze.resolve(
             {"tool": "move_eef", "arguments": {"targets": {"right_gripper": 0.0}}},
             {**self.STATE, "right_gripper": 0.38}, {"right_gripper": 0.0})
@@ -238,8 +255,8 @@ class AuditLoopTest(unittest.TestCase):
         client = audit_replay.cm.make_client(api_key=OFFLINE_KEY, base_url=self.url, timeout_s=30)
         again = lambda: audit_replay.replay_episode(  # noqa: E731
             path, client, repeats=2, arms=audit_replay.ARMS, budget=audit_replay.Budget(5.0))
-        # Four looks: two answers for the first, five for each of the others.
-        self.assertEqual(again(), 2 + 3 * 5)
+        # Four looks: two answers for the first, six for each of the others.
+        self.assertEqual(again(), 2 + 3 * 6)
         self.assertEqual({record["status"] for record in self.fake.records}, {200})
         for request in self.fake.requests[recorded:]:
             last = json.dumps(request["messages"][-1])
@@ -251,15 +268,17 @@ class AuditLoopTest(unittest.TestCase):
             else:
                 self.assertFalse(state)
                 self.assertIn("tool_result", last)
+                if audit_replay.WITHHELD["expected"] in last:
+                    self.assertNotRegex(last, "(?i)image|picture|withheld")
         self.assertEqual(again(), 0)  # a second run has nothing left to ask
-        result = audit_analyze.analyse([path], 5.0, 5.0)
+        result = audit_analyze.analyse([path])
         # The stand-in reads the height from the newest state it can find: the
         # same with the state, 20 mm behind without it.
-        self.assertEqual(result["arms"]["state"]["confirm"]["looks"], 3)
-        moved = [row["verdicts"]["blind"] for row in result["looks"][1:3]]
-        self.assertEqual([m["class"] for m in moved], ["informative"] * 2)
-        self.assertAlmostEqual(moved[0]["mm"], 20.0, delta=0.5)
-        self.assertEqual(result["wording_agreement"], 1.0)
+        self.assertEqual(result["arms"]["state"]["place"]["confirm"]["looks"], 3)
+        for arm in ("expected", "blind", "blind-b"):
+            moved = [row["without"][arm] for row in result["looks"][1:3]]
+            self.assertEqual([m["class"]["place"] for m in moved], ["informative"] * 2)
+        self.assertEqual(result["arms"]["expected"]["place"]["same_when_repeated"], 1.0)
         audit_analyze.show(result)
 
     def test_keyposes_through_the_whole_loop(self):

@@ -8,10 +8,16 @@ simulator is needed, nothing that comes back is executed, and the recorded
 episode is not changed. Every call that saw new pictures (a "look") is asked in
 these arms, each a fork of the recorded conversation at that call:
 
-    full     the request exactly as it was sent: how much the answer varies anyway
-    state    the pictures withheld, the measured robot state kept
-    blind    pictures and robot state withheld
-    blind-b  as ``blind`` in other words: does the wording drive the answer?
+    full      the request exactly as it was sent: how much the answer varies anyway
+    expected  before the observation: the next action if the last one went as intended
+    state     the pictures withheld, the measured robot state kept
+    blind     pictures and robot state withheld
+    blind-b   as ``blind`` in other words
+
+``expected`` is the question of the audit. The other three tell the model that
+something is missing, and it answers with small safe moves to get a new view
+(26 of 29 answers on 2026-12-28): that is caution, not a decision the pictures
+changed. They are kept for comparison and are not asked by default.
 
 Only the last turn differs from what was recorded, so the thinking of earlier
 turns stays valid and the prompt cache is read. The first look of an episode has
@@ -42,6 +48,10 @@ from XPolicyLab.policy.GPT_6_Astra_Direct_EEF.inspect import claude_messages as 
 OUTPUT_NAME = "audit_replay.jsonl"
 STATE_MARK = "World-frame grasp-point state"
 WITHHELD = {
+    "expected": (
+        "Assume that the motion above ended as you intended and that the scene now looks "
+        "as you expected. Choose your next action on that basis."
+    ),
     "state": (
         "The camera images are withheld for this decision; the robot state above is "
         "current. Choose the next action from it and from what you have already seen."
@@ -56,6 +66,7 @@ WITHHELD = {
     ),
 }
 ARMS = ("full", *WITHHELD)
+DEFAULT_ARMS = ("full", "expected")
 #: $ per million tokens: input, output, cache read, 5-minute cache write.
 #: platform.claude.com/docs, pricing, read on 2026-12-28.
 PRICES = {
@@ -198,16 +209,21 @@ def replay_episode(path: Path, client: Any, *, repeats: int, arms: Iterable[str]
             handle.write(json.dumps(row, ensure_ascii=False) + "\n")
             asked += 1
 
+    pending: list[Any] = []
     with ThreadPoolExecutor(workers) as pool:
         for look in planned(path, repeats, arms):
+            for future in [future for future in pending if future.done()]:
+                future.result()  # an answer the API rejected stops the replay here
             index = look["call"]["call_index"]
             jobs = [job for job in look["jobs"] if (index, *job) not in done]
             if not jobs:
                 continue
-            # The first answer writes the cache entry that the others can read.
+            # The first answer writes the cache entry that the others and the next
+            # look read. The others need not finish before the next look starts.
             run(look, *jobs[0])
-            for future in [pool.submit(run, look, *job) for job in jobs[1:]]:
-                future.result()
+            pending += [pool.submit(run, look, *job) for job in jobs[1:]]
+        for future in pending:
+            future.result()
     return asked
 
 
@@ -215,7 +231,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("logs", nargs="+", type=Path)
     parser.add_argument("--repeats", type=int, default=2, help="answers in the full arm (default 2)")
-    parser.add_argument("--arms", default=",".join(ARMS))
+    parser.add_argument("--arms", default=",".join(DEFAULT_ARMS), help=f"of {', '.join(ARMS)}")
     parser.add_argument("--episodes-at-once", type=int, default=3)
     parser.add_argument("--max-usd", type=float, required=False, default=5.0,
                         help="start no further call once this much is spent (default 5)")
