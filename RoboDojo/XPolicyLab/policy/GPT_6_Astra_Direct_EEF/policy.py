@@ -478,9 +478,11 @@ class EefAgentPolicy(JointAgentPolicy):
         return by_arm, None
 
     def _plan_arm(
-        self, arm: str, target_pose: np.ndarray
+        self, arm: str, target_pose: np.ndarray, start: np.ndarray | None = None
     ) -> tuple[np.ndarray | None, MotionOutcome | None]:
-        planned = self._planner(arm=arm, target_pose=target_pose)
+        # ``start``: joint angles to plan from instead of the arm's current ones.
+        extra = {} if start is None else {"start": start}
+        planned = self._planner(arm=arm, target_pose=target_pose, **extra)
         if planned.get("status") != "Success" or planned.get("position") is None:
             status = str(planned.get("status", "Fail"))
             return None, MotionOutcome(

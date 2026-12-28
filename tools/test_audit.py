@@ -1,0 +1,282 @@
+#!/usr/bin/env python3
+"""Offline tests of the call audit and of the keypose policy. No key, no simulator.
+
+    python tools/test_audit.py KeyposeTest VerdictTest     (seconds)
+    python tools/test_audit.py AuditLoopTest               (about 80 s: imports the SDK)
+"""
+
+from __future__ import annotations
+
+import json
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+import numpy as np
+
+REPO = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO / "RoboDojo"))
+sys.path.insert(0, str(REPO / "tools"))
+
+import audit_analyze  # noqa: E402
+import audit_replay  # noqa: E402
+import fake_claude_api  # noqa: E402
+from XPolicyLab.policy.GPT_6_Astra_Direct_EEF import pose  # noqa: E402
+from XPolicyLab.policy.GPT_6_Astra_Direct_EEF.inspect import audit_log  # noqa: E402
+from XPolicyLab.policy.GPT_6_Astra_Direct_EEF.inspect import policy as agent  # noqa: E402
+from XPolicyLab.policy.GPT_6_Astra_Direct_EEF.inspect.types import Observation  # noqa: E402
+from XPolicyLab.policy.GPT_6_Astra_Direct_EEF.keyposes import (  # noqa: E402
+    KeyposeAgentPolicy,
+    keypose_limit,
+)
+from XPolicyLab.policy.GPT_6_Astra_Direct_EEF.policy import EefAgentPolicy  # noqa: E402
+
+OFFLINE_KEY = "sk-offline-standin-000000"
+
+
+def spec() -> agent.RoboDojoActionSpec:
+    labels = tuple(
+        f"{arm}_{name}" for arm in ("left", "right")
+        for name in (*(f"joint{i}" for i in range(1, 7)), "gripper")
+    )
+    return agent.RoboDojoActionSpec(
+        labels=labels, low=np.full(14, -3.0), high=np.full(14, 3.0), control_hz=25.0,
+        docs="Offline test embodiment.", max_step=tuple([0.05] * 6 + [0.25]) * 2,
+    )
+
+
+def values(**changed: float) -> dict[str, float]:
+    return {"x": 0.3, "y": -0.1, "z": 0.95, "pitch_deg": 0.0, "roll_deg": 0.0, "yaw_deg": 0.0, **changed}
+
+
+def observation(step: int, **right: float) -> Observation:
+    rng = np.random.default_rng(step)
+    return Observation(
+        images={
+            name: rng.integers(0, 255, (480, 640, 3), dtype=np.uint8)
+            for name in ("head", "left_wrist", "right_wrist")
+        },
+        state={
+            "left_arm_joint_state": np.zeros(6), "left_ee_joint_state": np.ones(1),
+            "right_arm_joint_state": np.zeros(6), "right_ee_joint_state": np.ones(1),
+            "left_ee_pose": pose.values_to_pose(values(x=-0.3)),
+            "right_ee_pose": pose.values_to_pose(values(**right)),
+        },
+        instruction="lift the cup", step=step, remaining_steps=200 - step,
+    )
+
+
+class Planner:
+    """Joint paths on a line: the joints are the target position, twice."""
+
+    def __init__(self, floor: float = 0.0) -> None:
+        self.calls: list[dict] = []
+        self.floor = floor
+
+    def __call__(self, *, arm, target_pose, start=None):
+        self.calls.append({"arm": arm, "start": None if start is None else np.array(start)})
+        if target_pose[2] - pose.GRASP_POINT_OFFSET_M < self.floor:
+            return {"status": "Fail"}
+        begin = np.zeros(6) if start is None else np.asarray(start)
+        goal = np.tile(np.asarray(target_pose[:3]), 2)
+        return {"status": "Success", "position": np.linspace(begin, goal, 20)}
+
+
+def policy(planner: Planner, **env: str) -> EefAgentPolicy:
+    settings = {"L4_INSPECT_USE_RECIPE": "0", "ANTHROPIC_API_KEY": OFFLINE_KEY, **env}
+    made = KeyposeAgentPolicy if keypose_limit(settings) else EefAgentPolicy
+    return made(planner=planner, action_spec=spec(), env=settings, client=object())
+
+
+class KeyposeTest(unittest.TestCase):
+    def play(self, keyposes, planner=None, limit="5"):
+        self.planner = planner or Planner()
+        self.policy = policy(self.planner, L4_INSPECT_EEF_KEYPOSES=limit)
+        return self.policy._handle_motion("move_eef", {"keyposes": keyposes, "note": "n"}, observation(0))
+
+    def test_off_is_the_stock_policy(self):
+        stock = policy(Planner())
+        self.assertIs(type(stock), EefAgentPolicy)
+        self.assertNotIn("keypose", json.dumps(stock._tools) + stock._system_message())
+
+    def test_each_keypose_starts_where_the_one_before_ends(self):
+        outcome = self.play([{"right_z": 0.90}, {"right_x": 0.35}])
+        self.assertIsNotNone(outcome.chunk, outcome.tool_result)
+        first, second = self.planner.calls
+        self.assertIsNone(first["start"])
+        reached = pose.values_to_pose(values(z=0.90))[:3]
+        np.testing.assert_allclose(second["start"][:3], reached, atol=1e-5)
+        # The second keypose does not name z: it keeps the first one's.
+        final = outcome.chunk.actions[-1].data["right_arm_joint_state"][:3]
+        np.testing.assert_allclose(final, pose.values_to_pose(values(z=0.90, x=0.35))[:3], atol=1e-5)
+
+    def test_no_jump_and_the_other_arm_holds(self):
+        outcome = self.play([{"right_z": 0.90}, {"left_z": 0.90}, {"right_x": 0.35, "right_gripper": 0}])
+        joints = np.array([a.data["right_arm_joint_state"] for a in outcome.chunk.actions])
+        self.assertLessEqual(np.abs(np.diff(joints, axis=0)).max(), 0.05 + 1e-6)
+        jaw = [float(a.data["right_ee_joint_state"][0]) for a in outcome.chunk.actions]
+        self.assertEqual(jaw[-1], 0.0)
+        self.assertEqual(jaw.count(0.0), outcome.chunk.meta["trace"]["gripper_waypoints"])
+        self.assertEqual(jaw, sorted(jaw, reverse=True))
+        self.assertTrue(outcome.chunk.actions[-1].meta["chunk_final"])
+
+    def test_one_keypose_is_the_stock_move(self):
+        targets = {"right_z": 0.90, "right_gripper": 0.0}
+        mine = self.play([targets])
+        stock = policy(Planner())._handle_motion("move_eef", {"targets": targets, "note": "n"}, observation(0))
+        self.assertEqual(mine.tool_result, stock.tool_result)
+        for a, b in zip(mine.chunk.actions, stock.chunk.actions, strict=True):
+            for name in a.data:
+                np.testing.assert_array_equal(a.data[name], b.data[name])
+
+    def test_refusals_move_nothing(self):
+        for keyposes, said in (
+            ([{"right_gripper": 0}, {"right_z": 1.0}], "only the last keypose"),
+            ([{"right_z": 0.9}, {"right_q": 1.0}], "keypose 2: unknown dimension"),
+            ([{"right_z": 0.9}] * 6, "at most 5"),
+            ([], "non-empty"),
+        ):
+            outcome = self.play(keyposes)
+            self.assertIsNone(outcome.chunk)
+            self.assertTrue(outcome.repairable)
+            self.assertIn(said, outcome.tool_result)
+        outcome = self.play([{"right_z": 0.9}, {"right_z": 0.75}], Planner(floor=0.8))
+        self.assertIsNone(outcome.chunk)
+        self.assertFalse(outcome.repairable)
+        self.assertIn("keypose 2: right arm pose unreachable", outcome.tool_result)
+
+    def test_limit_is_checked(self):
+        for bad in ("-1", "11"):
+            with self.assertRaises(agent.InfrastructureFailure):
+                keypose_limit({"L4_INSPECT_EEF_KEYPOSES": bad})
+
+
+class VerdictTest(unittest.TestCase):
+    STATE = {f"{arm}_{k}": v for arm in ("left", "right") for k, v in {**values(), "gripper": 1.0}.items()}
+
+    def answer(self, tool="move_eef", **targets):
+        return audit_analyze.resolve({"tool": tool, "arguments": {"targets": targets}}, self.STATE, {})
+
+    def judge(self, full, arm, floor=0.0):
+        pairs = lambda left, right: audit_analyze.summarise(  # noqa: E731
+            [audit_analyze.difference(a, b) for a in left for b in right])
+        return audit_analyze.verdict(pairs(arm, full), pairs(full[:1], full[1:]),
+                                     {"mm": floor, "deg": 0.0}, 5.0, 5.0)
+
+    def test_classes(self):
+        near, far = self.answer(right_z=0.900), self.answer(right_z=0.930)
+        self.assertEqual(self.judge([near, near], [near]), ("confirm", None))
+        self.assertEqual(self.judge([near, near], [far]), ("informative", "pose"))
+        # Full answers that differ by 30 mm themselves prove nothing either way.
+        self.assertEqual(self.judge([near, far], [near], floor=30.0)[0], "undetermined")
+        self.assertEqual(self.judge([near, near], [far], floor=40.0)[0], "undetermined")
+        closing = self.answer(right_z=0.900, right_gripper=0.0)
+        self.assertEqual(self.judge([near, near], [closing]), ("informative", "event"))
+
+    def test_sequences_and_repeated_jaw_commands(self):
+        one = self.answer(right_z=0.9, right_x=0.35)
+        for name in ("keyposes", "waypoints"):
+            two = audit_analyze.resolve(
+                {"tool": "move_eef", "arguments": {name: [{"right_x": 0.35}, {"right_z": 0.9}]}}, self.STATE, {})
+            self.assertEqual(audit_analyze.difference(one, two), {"same_event": True, "mm": 0.0, "deg": 0.0})
+        held = audit_analyze.resolve(
+            {"tool": "move_eef", "arguments": {"targets": {"right_gripper": 0.0}}},
+            {**self.STATE, "right_gripper": 0.38}, {"right_gripper": 0.0})
+        self.assertEqual(held["events"], {})
+
+
+class Recorder(fake_claude_api.FakeClaude):
+    """The stand-in, keeping the requests themselves."""
+
+    def answer(self, request, api_key, size):
+        self.requests = [*getattr(self, "requests", []), request]
+        return super().answer(request, api_key, size)
+
+
+class AuditLoopTest(unittest.TestCase):
+    def episode(self, **env):
+        self.fake = Recorder(script="lift", moves=3)
+        server = fake_claude_api.serve(self.fake)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.url = f"http://127.0.0.1:{server.server_address[1]}"
+        settings = {
+            "L4_INSPECT_BASE_URL": self.url, "ANTHROPIC_API_KEY": OFFLINE_KEY,
+            "L4_INSPECT_USE_RECIPE": "0", "L4_INSPECT_TRACE_DIR": folder.name,
+            "ROBODOJO_RUN_ID": "run", **env,
+        }
+        made = KeyposeAgentPolicy if keypose_limit(settings) else EefAgentPolicy
+        self.agent = made(planner=Planner(), action_spec=spec(), env=settings)
+        z = 0.95
+        for step in range(6):
+            chunk = self.agent.act(observation(step, z=z))
+            if chunk.actions[0].meta.get("request_stop"):
+                break
+            z += 0.02
+        self.agent.reset()
+        return Path(folder.name) / "run" / "layout-unknown" / audit_log.FILE_NAME
+
+    def test_log_is_off_by_default(self):
+        self.assertFalse(self.episode().exists())
+
+    def test_requests_come_back_as_sent(self):
+        path = self.episode(L4_INSPECT_AUDIT_LOG="1")
+        rebuilt = [request for request, _ in audit_log.load_requests(path)]
+        sent = [{k: v for k, v in r.items() if k != "stream"} for r in self.fake.requests]
+        self.assertEqual(rebuilt, sent)
+        text = path.read_text()
+        self.assertNotIn(OFFLINE_KEY, text)
+        # Each picture is stored once although it is sent with every later call.
+        self.assertEqual(text.count('"type": "image"'), 3 * len(sent))
+
+    def test_replay_and_analysis(self):
+        path = self.episode(L4_INSPECT_AUDIT_LOG="1")
+        recorded = len(self.fake.requests)
+        client = audit_replay.cm.make_client(api_key=OFFLINE_KEY, base_url=self.url, timeout_s=30)
+        again = lambda: audit_replay.replay_episode(  # noqa: E731
+            path, client, repeats=2, arms=audit_replay.ARMS, budget=audit_replay.Budget(5.0))
+        # Four looks: two answers for the first, five for each of the others.
+        self.assertEqual(again(), 2 + 3 * 5)
+        self.assertEqual({record["status"] for record in self.fake.records}, {200})
+        for request in self.fake.requests[recorded:]:
+            last = json.dumps(request["messages"][-1])
+            pictures, state = '"image"' in last, audit_replay.STATE_MARK in last
+            if audit_replay.WITHHELD["state"] in last:
+                self.assertEqual((pictures, state), (False, True))
+            elif pictures:
+                self.assertTrue(state)
+            else:
+                self.assertFalse(state)
+                self.assertIn("tool_result", last)
+        self.assertEqual(again(), 0)  # a second run has nothing left to ask
+        result = audit_analyze.analyse([path], 5.0, 5.0)
+        # The stand-in reads the height from the newest state it can find: the
+        # same with the state, 20 mm behind without it.
+        self.assertEqual(result["arms"]["state"]["confirm"]["looks"], 3)
+        moved = [row["verdicts"]["blind"] for row in result["looks"][1:3]]
+        self.assertEqual([m["class"] for m in moved], ["informative"] * 2)
+        self.assertAlmostEqual(moved[0]["mm"], 20.0, delta=0.5)
+        self.assertEqual(result["wording_agreement"], 1.0)
+        audit_analyze.show(result)
+
+    def test_keyposes_through_the_whole_loop(self):
+        path = self.episode(L4_INSPECT_AUDIT_LOG="1", L4_INSPECT_EEF_KEYPOSES="5",
+                            L4_INSPECT_MODEL="claude-opus-5-6")
+        self.assertEqual({record["status"] for record in self.fake.records}, {200})
+        self.assertEqual({request["model"] for request in self.fake.requests}, {"claude-opus-5-6"})
+        looks = audit_analyze.load_episode(path)["looks"]
+        self.assertEqual([look["steps"] for look in looks], [2, 2, 2, 0])
+
+    def test_budget_stops_the_replay(self):
+        path = self.episode(L4_INSPECT_AUDIT_LOG="1")
+        client = audit_replay.cm.make_client(api_key=OFFLINE_KEY, base_url=self.url, timeout_s=30)
+        asked = audit_replay.replay_episode(path, client, repeats=2, arms=audit_replay.ARMS,
+                                            budget=audit_replay.Budget(1e-9))
+        self.assertEqual(asked, 1)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

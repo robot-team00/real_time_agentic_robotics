@@ -59,6 +59,10 @@ export L4_INSPECT_TRACE_DIR="${L4_INSPECT_TRACE_DIR:-${_trace_root}/${task_name}
 mkdir -p "${L4_INSPECT_TRACE_DIR}"
 condition="${XPL_CONDITION:-L4-inspect-local}"
 additional_info="condition=${condition},planner=${L4_INSPECT_PLANNER:-sonnet},model=${L4_INSPECT_MODEL:-},depth=off,keep_all_images=${L4_INSPECT_KEEP_ALL_IMAGES:-1},image_horizon=${L4_INSPECT_IMAGE_HORIZON:-2},max_llm_calls=${L4_INSPECT_MAX_LLM_CALLS:-100},action_type=${action_type}"
+# Named only when it is on, so that the stock agent keeps its label.
+if [[ "${L4_INSPECT_EEF_KEYPOSES:-0}" != 0 ]]; then
+    additional_info+=",keyposes=${L4_INSPECT_EEF_KEYPOSES}"
+fi
 
 cleanup() {
     if [[ -n "${SERVER_PID:-}" ]]; then

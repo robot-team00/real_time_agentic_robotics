@@ -12,6 +12,7 @@ from XPolicyLab.policy.GPT_6_Astra_Direct_EEF.inspect.policy import (
 )
 
 from .docs import eef_docs_from_joint_docs
+from .keyposes import KeyposeAgentPolicy, keypose_limit
 from .policy import EefAgentPolicy
 
 
@@ -22,13 +23,17 @@ def _planner(task_env: Any):
             "Inspect EEF requires RoboDojo robot_manager and its Cartesian planner"
         )
 
-    def plan(*, arm: str, target_pose):
+    def plan(*, arm: str, target_pose, start=None):
         robot = manager.get_robot_by_arm_name(f"{arm}_arm")
         planner = manager.planner.get(robot.robot_name)
         if planner is None:
             return {"status": "Unavailable"}
         env_idx = int(getattr(task_env, "env_idx", 0))
-        current = manager.get_joint(robot, env_idx_list=[env_idx])[env_idx]
+        current = (
+            manager.get_joint(robot, env_idx_list=[env_idx])[env_idx]
+            if start is None
+            else start
+        )
         return planner.plan_path(
             current,
             target_pose,
@@ -39,7 +44,8 @@ def _planner(task_env: Any):
 
 
 def _policy_factory(*, action_spec, env, task_env):
-    return EefAgentPolicy(
+    policy_class = KeyposeAgentPolicy if keypose_limit(env) else EefAgentPolicy
+    return policy_class(
         action_spec=replace(
             action_spec, docs=eef_docs_from_joint_docs(action_spec.docs)
         ),

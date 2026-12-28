@@ -28,7 +28,7 @@ from XPolicyLab.utils.openai_responses import (
     session_headers,
 )
 
-from . import claude_messages
+from . import audit_log, claude_messages
 from .prior_attempt import load_prior_messages
 from .recipes import task_recipe
 from .trace import source_revision
@@ -942,6 +942,7 @@ class AzureAgentClient:
                 f"cannot render the conversation for the Messages API: {error}"
             ) from None
         try:
+            self.last_request = request
             # The reply is appended where the conversation now ends, which is
             # how a reply without a tool call is found again.
             return claude_messages.complete(
@@ -1299,6 +1300,14 @@ class JointAgentPolicy:
         self._calls = 0
         self._hindsight: str | None = None
         self._transcript: list[dict[str, Any]] = []
+        self._log_requests = _optional_bool(self._env, "L4_INSPECT_AUDIT_LOG", False)
+        self._request_log: audit_log.RequestLog | None = None
+        if self._log_requests and self._client_config["api_style"] != "anthropic":
+            raise InfrastructureFailure(
+                "L4_INSPECT_AUDIT_LOG=1 records requests of the Messages API only"
+            )
+        if self._log_requests and not self._env.get("L4_INSPECT_TRACE_DIR"):
+            raise InfrastructureFailure("L4_INSPECT_AUDIT_LOG=1 needs L4_INSPECT_TRACE_DIR")
         if client is not None:
             self._client = client
         else:
@@ -1334,6 +1343,9 @@ class JointAgentPolicy:
                 "content": self._system_message(),
             }
         ]
+        if self._request_log is not None:
+            self._request_log.close()
+            self._request_log = None
         self._goal_sent = False
         self._goal_text: str | None = None
         self._calls = 0
@@ -1407,6 +1419,7 @@ class JointAgentPolicy:
                 repair_attempt=repair_attempts,
                 latency_s=latency_s,
             )
+            self._log_request(turn_record)
             refusal = response.get("refusal")
             if isinstance(refusal, Mapping):
                 # Claude declines with an ordinary answer, so the call is in
@@ -1797,6 +1810,27 @@ class JointAgentPolicy:
 
     def _tool_result(self, tool_call_id: str, content: str) -> dict[str, Any]:
         return {"role": "tool", "tool_call_id": tool_call_id, "content": content}
+
+    def _log_request(self, turn_record: Mapping[str, Any]) -> None:
+        """Keep the request just answered, for the call audit (``audit_log``)."""
+        request = getattr(self._client, "last_request", None)
+        if not self._log_requests or request is None:
+            return
+        if self._request_log is None:
+            layout = "unknown" if self._layout_id is None else self._layout_id
+            self._request_log = audit_log.RequestLog(
+                Path(self._env["L4_INSPECT_TRACE_DIR"])
+                / self._env.get("ROBODOJO_RUN_ID", "l4-inspect")
+                / f"layout-{layout}"
+                / audit_log.FILE_NAME
+            )
+        self._request_log.append(
+            request,
+            {
+                key: turn_record[key]
+                for key in ("call_index", "policy_step", "repair_attempt", "latency_s", "response")
+            },
+        )
 
     def _record_turn(
         self,

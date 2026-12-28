@@ -56,6 +56,17 @@ ANTHROPIC_API_KEY=offline-stand-in-not-a-key-000000 \
 rc=$?
 set -e
 
+if [[ ${L4_INSPECT_AUDIT_LOG:-0} == 1 ]]; then
+    # The stand-in accepts only thinking blocks it issued itself, so the recorded
+    # requests have to be asked again while it is still running.
+    for log in "$out/traces"/*/layout-*/audit_requests.jsonl; do
+        [[ -e $log ]] || continue
+        L4_INSPECT_BASE_URL="http://127.0.0.1:$port" ANTHROPIC_API_KEY=offline-stand-in-not-a-key-000000 \
+            python "$RTAR_AUTHOR_DIR/tools/audit_replay.py" "$log"
+        python "$RTAR_AUTHOR_DIR/tools/audit_analyze.py" "$log" --json "$out/audit.json"
+    done
+fi
+
 echo "eval.sh exit code: $rc (0 does not mean that the episode ran: read the transcript)"
 echo "log:         $out/eval.log"
 echo "requests:    $out/requests.jsonl ($(wc -l < "$out/requests.jsonl" 2>/dev/null || echo 0) seen by the stand-in)"

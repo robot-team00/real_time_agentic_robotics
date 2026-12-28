@@ -471,10 +471,15 @@ class FakeClaude:
                 "note": "Scripted stand-in, no model: a move the agent refuses.",
             }
         elif name in tools and found is not None and moved < self.moves:
-            arguments = {
-                "targets": {found[0]: round(float(found[1]) + step, 4)},
-                "note": "Scripted stand-in, no model: one small move.",
-            }
+            target = {found[0]: round(float(found[1]) + step, 4)}
+            schema = next(t for t in request["tools"] if t.get("name") == name)["input_schema"]
+            if "keyposes" in (schema.get("properties") or {}):
+                # Two half steps, so that a sequence is played.
+                halfway = {found[0]: round(float(found[1]) + step / 2, 4)}
+                arguments = {"keyposes": [halfway, target]}
+            else:
+                arguments = {"targets": target}
+            arguments["note"] = "Scripted stand-in, no model: one small move."
         else:
             arguments = {
                 "reason": "Scripted stand-in, no model: the script has ended.",

@@ -134,6 +134,8 @@ Planner overrides (environment):
 | `L4_INSPECT_MODEL` | planner default | override the model id |
 | `L4_INSPECT_MAX_LLM_CALLS` | `100` | per-episode call budget |
 | `L4_INSPECT_DEPTH` | `off` | must stay `off` or unset |
+| `L4_INSPECT_AUDIT_LOG` | `0` | `1`: keep every model request, camera images and thinking blocks included, in `audit_requests.jsonl` next to the transcript (`inspect/audit_log.py`). `tools/audit_replay.py` asks them again, `tools/audit_analyze.py` compares the answers. Claude only. |
+| `L4_INSPECT_EEF_KEYPOSES` | `0` | `1` to `10`: `move_eef` takes up to this many keyposes per call, played without a look in between (`keyposes.py`); `0` keeps the stock single move |
 
 ## Notes
 
