@@ -213,6 +213,7 @@ class KeyposeAgentPolicy(EefAgentPolicy):
                     "named": named_values,
                     "expect": expect,
                     "target_poses": dict(target_poses),
+                    "moved": {arm: target_poses[arm] for arm in paths},
                     "jaws": dict(jaws),
                 }
             )

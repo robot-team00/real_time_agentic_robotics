@@ -11,6 +11,7 @@ import json
 import sys
 import tempfile
 import unittest
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -160,6 +161,7 @@ class KeyposeTest(unittest.TestCase):
 class CheckedTest(unittest.TestCase):
     """The check between keyposes, with its answers given by hand."""
 
+    off, held = 0.0, 0.06
     SEQUENCE = [
         {"targets": {"right_z": 0.90}, "expect": "the hand is lower"},
         {"targets": {"right_gripper": 0.0}, "expect": "the jaw holds the rim"},
@@ -186,9 +188,18 @@ class CheckedTest(unittest.TestCase):
         played = []
         for number, action in enumerate(self.outcome.chunk.actions if self.outcome.chunk else (), 1):
             played.append(action)
-            if not self.agent.keep_playing(action, observation(number)):
+            if not self.agent.keep_playing(action, self.after(number, action)):
                 break
         return played
+
+    def after(self, number, action):
+        """What is seen when the arm arrived ``self.off`` metres beside its target."""
+        end = action.meta.get("keypose_end")
+        target = self.agent._steps[(end or 1) - 1]["target_poses"].get("right")
+        reached = pose.pose_to_values(target) if target is not None else values()
+        seen = observation(number, **{**reached, "x": reached["x"] + self.off})
+        told = float(action.data["right_ee_joint_state"][0])
+        return replace(seen, state={**seen.state, "right_ee_joint_state": np.array([max(told, self.held)])})
 
     def test_every_keypose_but_the_last_is_checked(self):
         played = self.play(*["as_intended"] * 3)
@@ -215,6 +226,26 @@ class CheckedTest(unittest.TestCase):
             text = self.agent._observation_message(observation(9))["content"][0]["text"]
             self.assertIn("stopped after keypose 2 of 4", text)
 
+    def test_the_state_hands_back_without_a_call(self):
+        self.off = 0.006
+        self.play()
+        self.assertEqual(self.asked, [])
+        self.assertEqual(self.agent._trace["checks"][0]["status"], "state_alarm")
+        self.assertIn("because the right arm ended 6 mm from its target. The keyposes", self.agent._stop_text)
+        self.off = 0.004
+        self.play(*["as_intended"] * 3)
+        self.assertEqual(len(self.asked), 3)
+
+    def test_jaws_that_close_on_nothing(self):
+        self.held = 0.0
+        self.play("as_intended")
+        self.assertEqual([number for number, _, _ in self.asked], [1])
+        self.assertIn("stopped after keypose 2 of 4", self.agent._stop_text)
+        self.assertIn("jaws now read fully shut", self.agent._stop_text)
+        # Shut before and shut after is no news.
+        shut = self.agent._before
+        self.assertEqual(self.agent._read_state({"moved": {}}, shut, shut)["alarm"], "")
+
     def test_checks_run_out(self):
         self.play(*["as_intended"] * 3)
         del self.agent._check
@@ -225,6 +256,10 @@ class CheckedTest(unittest.TestCase):
     def test_the_control_never_asks(self):
         played = self.play(L4_INSPECT_KEYPOSE_CHECK="pass")
         self.assertEqual((len(played), self.asked), (len(self.outcome.chunk.actions), []))
+        self.off = 0.5  # written down, not acted on
+        played = self.play(L4_INSPECT_KEYPOSE_CHECK="pass")
+        self.assertEqual(len(played), len(self.outcome.chunk.actions))
+        self.assertIn("500 mm", self.agent._trace["states"][0]["alarm"])
 
     def test_only_checked_sequences_may_grasp_in_between(self):
         plain = policy(Planner(), L4_INSPECT_EEF_KEYPOSES="5")

@@ -10,9 +10,13 @@ drops the rest of the plan, and the planning model decides again from a new obse
 
 A check that cannot be answered counts as "hand back": the planning model then looks.
 
+Before the pictures the robot's own state is read, which costs nothing: an arm that ended
+more than ``ARRIVAL_MM`` from its target, or jaws that have just gone fully shut, hand back
+at once and no call is made. The pictures miss an arm that swung out of view.
+
 ``L4_INSPECT_KEYPOSE_CHECK=pass`` is the control: the planning model is told exactly the
 same, but no check is made and every sequence plays to its end. What the check is worth is
-the difference between the two.
+the difference between the two. What the state would have said is only written down.
 """
 
 from __future__ import annotations
@@ -23,6 +27,9 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
+import numpy as np
+
+from . import pose
 from .inspect import audit_log, claude_messages
 from .inspect.policy import InfrastructureFailure, RoboDojoActionSpec, encode_jpeg_data_uri
 from .inspect.types import Action, ActionChunk, Observation
@@ -39,6 +46,10 @@ MAX_CHECKS = 60
 CHECK_LOG = "check_requests.jsonl"
 GO_ON = "as_intended"
 FAILED = "check_failed"
+STATE_ALARM = "state_alarm"
+#: The rule measured offline on 377 recorded moves: 5 mm, or jaws that read shut.
+ARRIVAL_MM = 5.0
+SHUT_JAW = 0.005
 MODES = ("0", "1", "pass")
 
 # The wording measured offline on 377 recorded moves, plus the expectation, which the
@@ -181,13 +192,28 @@ class CheckedKeyposePolicy(KeyposeAgentPolicy):
 
     def keep_playing(self, action: Action, after: Observation) -> bool:
         number = action.meta.get("keypose_end")
-        if not self._checking or number is None or number >= len(self._steps):
+        if number is None or number >= len(self._steps):
             return True
         step = self._steps[number - 1]
         assert self._before is not None
-        record = self._check(number, step, self._before, after)
+        before, self._before = self._before, after
+        state = self._read_state(step, before, after)
+        if not self._checking:
+            self._trace.setdefault("states", []).append({"keypose": number, **state})
+            return True
+        if state["alarm"]:
+            record = {
+                "keypose": number,
+                "of": len(self._steps),
+                "expect": step["expect"],
+                "status": STATE_ALARM,
+                "seen": state["alarm"],
+                "latency_s": 0.0,
+            }
+        else:
+            record = self._check(number, step, before, after)
+        record["state"] = state
         self._trace.setdefault("checks", []).append(record)
-        self._before = after
         if record["status"] == GO_ON:
             return True
         # What was not played was never asked of the arms or the jaws.
@@ -196,6 +222,8 @@ class CheckedKeyposePolicy(KeyposeAgentPolicy):
         said = (
             "the check could not be made"
             if record["status"] == FAILED
+            else record["seen"]
+            if record["status"] == STATE_ALARM
             else f"the check reported {record['status']}: {record['seen']}"
         )
         self._stop_text = (
@@ -203,6 +231,32 @@ class CheckedKeyposePolicy(KeyposeAgentPolicy):
             f"{said} The keyposes after it were not played."
         )
         return False
+
+    def _read_state(
+        self, step: Mapping[str, Any], before: Observation, after: Observation
+    ) -> dict[str, Any]:
+        """How far the arms of this keypose ended from their targets, and the jaws."""
+        arrival: dict[str, float] = {}
+        for arm, target in step["moved"].items():
+            measured = self._measured_pose(after, arm)
+            if measured is None:
+                continue
+            reached, wanted = pose.pose_to_values(measured), pose.pose_to_values(target)
+            gap = [reached[axis] - wanted[axis] for axis in pose.POSITION_AXES]
+            arrival[arm] = round(float(np.linalg.norm(gap)) * 1000, 1)
+        jaws = {arm: round(self._measured_gripper(after, arm), 3) for arm in pose.ARMS}
+        said = [
+            f"the {arm} arm ended {gap:.0f} mm from its target."
+            for arm, gap in sorted(arrival.items())
+            if gap > ARRIVAL_MM
+        ]
+        # Only when it is news: jaws that were shut before would stop every keypose.
+        said += [
+            f"the {arm} jaws now read fully shut, as they do when nothing is between them."
+            for arm in pose.ARMS
+            if jaws[arm] <= SHUT_JAW < self._measured_gripper(before, arm)
+        ]
+        return {"arrival_mm": arrival, "jaws": jaws, "alarm": " ".join(said)}
 
     def _check(
         self, number: int, step: Mapping[str, Any], before: Observation, after: Observation
@@ -293,6 +347,13 @@ class CheckedKeyposePolicy(KeyposeAgentPolicy):
     def audit_config(self) -> dict[str, Any]:
         config = super().audit_config()
         config["policy_config"]["keypose_check"] = (
-            {"model": self._check_model, "effort": EFFORT} if self._checking else "pass"
+            {
+                "model": self._check_model,
+                "effort": EFFORT,
+                "arrival_mm": ARRIVAL_MM,
+                "shut_jaw": SHUT_JAW,
+            }
+            if self._checking
+            else "pass"
         )
         return config
