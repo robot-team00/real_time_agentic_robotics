@@ -4,6 +4,7 @@ Start with these two:
 
 - [summary.md](summary.md): what was done and found so far.
 - [joint-design.md](joint-design.md): draft design of the joint experiment. Section 1 lists what rah has to decide. Nothing in it has been run yet.
+- [related-work.md](related-work.md): the closest papers and what can still be claimed as new.
 
 All numbers come from Isaac Sim 6.1 with the unofficial RoboDojo port and are not comparable with RoboDojo's published results. The labels of causes were given by Claude and have not been checked by a person.
 

@@ -154,11 +154,11 @@ With 6 layouts (2 per size), p < 0.05 is only possible if all six point the same
 
 - The limits: two tasks with few combinations of objects, one model, one episode per layout and condition.
 - cho's first run of locating first succeeded only 2 times out of 5 because of a defect in cho's code, and was repeated.
-- The labels of the audit were given by Claude. **Before the paper a person has to check 30 scenes with yes or no.** rah, who has not seen the labels, would be the best person to do it.
+- The labels of the audit were given by Claude. **Before the paper a person has to check 30 scenes with yes or no.** rah, who has not seen the labels, would be the best person to do it. The sheet is ready: `runs/person-check-20261229/check_30_scenes.html` on the pod (please do not open `key.json` first).
 - About half of the looks in which the pictures seem to have changed the decision can be explained by chance (9 % against 17 %; section 2 of the summary).
 - The planner rarely returns a long path that swings an arm far out; it happened three times. I propose not to repair it now, to let rah's arrival guard stop it, and to report how often it happens.
 - Overlapping calls are simulated on the real-time clock as rah's document describes. It is not concurrent execution on a real robot.
-- Related work close to the audit still has to be searched.
+- Related work close to the audit: see `related-work.md`. Replaying an agent without an observation, and repeating as a control, both exist for text agents and have to be cited. The measurement for a robot agent was not found elsewhere.
 
 ---
 Calculations, in `runs/joint-design-20261229/` on the pod (not in git): `design_stats.py/.txt` (cost, spread, list of layouts), `two_looks.py/.txt` (two-look rule), `failures.py/.txt` (the effect of failures), `rah_first.py/.txt` (time to the first grasp in rah's records, read only).

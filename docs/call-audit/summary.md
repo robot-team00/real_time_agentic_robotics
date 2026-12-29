@@ -71,10 +71,12 @@ The first two rows cover all 377 looks. Opus was asked about 114 of them: all 38
 | Planning calls | 420 | – | 230 |
 | Model time to the first grasp | 686 s | – | **190 s** |
 | Model time (checks included) | 2385 s | – | 1992 s |
+| Cost | $11.71 | – | $10.72 (planning $6.48, checks $4.24) |
 
 - **Shown:** the time to the first grasp. The criterion fixed before the runs was met on 8 new layouts (lower in all 8).
 - **Where that gain comes from:** the stock agent's first call, which always ends in the same opening move, takes 186 of its 686 s. Not asking for it saves that much. The rest, about 500 s down to 190 s, comes with being told where the bowls are and with planning several moves per call; "check" alone, without locating, did not shorten this part (layouts 0–7: stock 425 s, check 476 s, locate 104 s).
 - **Not shown:** the total model time. The geometric mean of the ratios is 0.78 (95 % interval 0.58 to 1.03, p = 0.22). Nor can this many episodes say anything about a difference in success.
+- **Fewer calls hardly made it cheaper.** On layouts 0–12 the planning calls fell by 45 %, and so did their cost ($11.71 → $6.48). The picture checks then cost $4.24, so only 8 % was saved. Without the checks the saving might be close to 45 %, but that assumes the agent would act the same, which has not been tested.
 - **Half the calls is not half the time.** "Check" halved the calls (299 → 152), but the output tokens only fell from 142,000 to 123,000: the thinking moved into fewer, longer calls. With sequences and no checks (layouts 3–7) there were even more tokens than with the stock agent (97,000 against 87,000). For Opus 5.6, playing several moves per call has therefore not been shown to save time by itself. rah's records with Fable 5.2 look better than that. This is an open question for the joint experiment.
 - Stock and locate ran on different days, at 80 and 90 output tokens per second. Part of the difference in time may be the speed of the API.
 - The call limit was 60 for the stock agent on layouts 3–12 and 40 everywhere else. Three episodes used all their calls: stock on layout 5 (60, failed), check on layout 7 (40, failed) and stock on layout 2 (40, succeeded with the last one).
@@ -107,6 +109,7 @@ Conditions, layouts, timing, costs and the points rah has to decide for the next
 - One task, one model, one episode per layout and condition.
 - Every look got a single answer without pictures, so the class of an individual look is uncertain. The totals are more reliable.
 - The causes and the "unexpected" labels were given by Claude; **no person has checked them.** Fable 5.2 labelled 30 looks independently: it agreed on every one about unexpected or not (only 6 were), but on the four causes only in 73 %.
+- Only the 164 looks whose answers differed were labelled. Nobody has looked for unexpected states among the 213 confirming looks, so there may be more than 38, and some "false alarms" of the checks may have been right.
 - In 14 % of the scenes the check call passed as "as intended", the answers with and without pictures still clearly differed.
 - Layouts 0–12 were seen while the methods were being developed.
 
