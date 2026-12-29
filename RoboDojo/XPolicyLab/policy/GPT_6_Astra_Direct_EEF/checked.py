@@ -11,8 +11,10 @@ drops the rest of the plan, and the planning model decides again from a new obse
 A check that cannot be answered counts as "hand back": the planning model then looks.
 
 Before the pictures the robot's own state is read, which costs nothing: an arm that ended
-more than ``ARRIVAL_MM`` from its target, or jaws that have just gone fully shut, hand back
-at once and no call is made. The pictures miss an arm that swung out of view.
+more than ``ARRIVAL_MM`` from its target, or jaws that held something and have gone fully
+shut without being told to, hand back at once and no call is made. The pictures miss an arm
+that swung out of view. Jaws told to close in this very keypose raise no alarm: they read
+shut on a thin rim too, and when they are closed on purpose to push. The pictures decide.
 
 ``L4_INSPECT_KEYPOSE_CHECK=pass`` is the control: the planning model is told exactly the
 same, but no check is made and every sequence plays to its end. What the check is worth is
@@ -47,9 +49,14 @@ CHECK_LOG = "check_requests.jsonl"
 GO_ON = "as_intended"
 FAILED = "check_failed"
 STATE_ALARM = "state_alarm"
-#: The rule measured offline on 377 recorded moves: 5 mm, or jaws that read shut.
-ARRIVAL_MM = 5.0
-SHUT_JAW = 0.005
+#: Set on the 746 states recorded in 28 episodes up to 2026-12-29. The first rule (5 mm, or
+#: jaws at 0.005 and below) was right 7 times and wrong or needless 15 times there: contact
+#: moves an arm by 6 to 19 mm, and a held thin rim reads 0.003 to 0.005. This one keeps the 7
+#: and none of the 15. On 377 earlier moves, not used to set it, it raises an alarm in 15 of
+#: the 38 unexpected states (first rule: 16) and in 8 of the 339 others (11).
+ARRIVAL_MM = 25.0
+SHUT_JAW = 0.002
+HELD_JAW = 0.01
 MODES = ("0", "1", "pass")
 
 # The wording measured offline on 377 recorded moves, plus the expectation, which the
@@ -250,11 +257,13 @@ class CheckedKeyposePolicy(KeyposeAgentPolicy):
             for arm, gap in sorted(arrival.items())
             if gap > ARRIVAL_MM
         ]
-        # Only when it is news: jaws that were shut before would stop every keypose.
+        # Only when something was held and nobody asked the jaws to close.
         said += [
             f"the {arm} jaws now read fully shut, as they do when nothing is between them."
             for arm in pose.ARMS
-            if jaws[arm] <= SHUT_JAW < self._measured_gripper(before, arm)
+            if f"{arm}_gripper" not in step["named"]
+            and jaws[arm] <= SHUT_JAW
+            and self._measured_gripper(before, arm) > HELD_JAW
         ]
         return {"arrival_mm": arrival, "jaws": jaws, "alarm": " ".join(said)}
 
@@ -352,6 +361,7 @@ class CheckedKeyposePolicy(KeyposeAgentPolicy):
                 "effort": EFFORT,
                 "arrival_mm": ARRIVAL_MM,
                 "shut_jaw": SHUT_JAW,
+                "held_jaw": HELD_JAW,
             }
             if self._checking
             else "pass"

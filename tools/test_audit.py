@@ -230,24 +230,33 @@ class CheckedTest(unittest.TestCase):
             self.assertIn("stopped after keypose 2 of 4", text)
 
     def test_the_state_hands_back_without_a_call(self):
-        self.off = 0.006
+        self.off = 0.026
         self.play()
         self.assertEqual(self.asked, [])
         self.assertEqual(self.agent._trace["checks"][0]["status"], "state_alarm")
-        self.assertIn("because the right arm ended 6 mm from its target. The keyposes", self.agent._stop_text)
-        self.off = 0.004
+        self.assertIn("because the right arm ended 26 mm from its target. The keyposes", self.agent._stop_text)
+        self.off = 0.019  # as contact does: the pictures decide
         self.play(*["as_intended"] * 3)
         self.assertEqual(len(self.asked), 3)
 
-    def test_jaws_that_close_on_nothing(self):
+    def test_jaws_told_to_close_are_left_to_the_pictures(self):
+        # A thin rim, jaws closed to push, or nothing at all: the reading is the same.
         self.held = 0.0
-        self.play("as_intended")
-        self.assertEqual([number for number, _, _ in self.asked], [1])
-        self.assertIn("stopped after keypose 2 of 4", self.agent._stop_text)
-        self.assertIn("jaws now read fully shut", self.agent._stop_text)
-        # Shut before and shut after is no news.
-        shut = self.agent._before
-        self.assertEqual(self.agent._read_state({"moved": {}}, shut, shut)["alarm"], "")
+        self.play("as_intended", "failed_or_unexpected")
+        self.assertEqual([number for number, _, _ in self.asked], [1, 2])
+        self.assertIn("reported failed_or_unexpected", self.agent._stop_text)
+
+    def test_a_lost_object_hands_back_without_a_call(self):
+        self.play(*["as_intended"] * 3)
+        def alarm(before, now, **named):
+            jaw = lambda v: replace(observation(1), state={**observation(1).state, "right_ee_joint_state": np.array([v])})
+            return self.agent._read_state({"moved": {}, "named": named}, jaw(before), jaw(now))["alarm"]
+        # Readings of recorded losses, then of a thin rim that was still held.
+        for before, now in ((0.031, 0.0), (0.063, 0.001), (0.028, 0.0), (0.177, 0.0)):
+            self.assertIn("the right jaws now read fully shut", alarm(before, now, right_z=0.9))
+        for before, now in ((0.034, 0.003), (0.02, 0.005), (0.003, 0.0), (0.0, 0.0)):
+            self.assertEqual(alarm(before, now, right_z=0.9), "")
+        self.assertEqual(alarm(1.0, 0.0, right_gripper=0.0), "")
 
     def test_checks_run_out(self):
         self.play(*["as_intended"] * 3)
