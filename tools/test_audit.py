@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Offline tests of the call audit and of the keypose policy. No key, no simulator.
 
-    python tools/test_audit.py KeyposeTest CheckedTest VerdictTest     (seconds)
+    python tools/test_audit.py KeyposeTest CheckedTest VerdictTest ToolsTest     (seconds)
     python tools/test_audit.py AuditLoopTest               (about 80 s: imports the SDK)
 """
 
@@ -38,7 +38,7 @@ from XPolicyLab.policy.GPT_6_Astra_Direct_EEF.keyposes import (  # noqa: E402
     KeyposeAgentPolicy,
     keypose_limit,
 )
-from XPolicyLab.policy.GPT_6_Astra_Direct_EEF import locate  # noqa: E402
+from XPolicyLab.policy.GPT_6_Astra_Direct_EEF import locate, small_call  # noqa: E402
 from XPolicyLab.policy.GPT_6_Astra_Direct_EEF.policy import EefAgentPolicy  # noqa: E402
 
 OFFLINE_KEY = "sk-offline-standin-000000"
@@ -400,6 +400,84 @@ class VerdictTest(unittest.TestCase):
         self.assertEqual(held["events"], {})
 
 
+class ToolsTest(unittest.TestCase):
+    """What the review of 2026-12-29 found in the audit tools and in the two small calls."""
+
+    def test_prices(self):
+        usage = {"input_tokens": 10**6, "cache_creation_input_tokens": 3 * 10**6,
+                 "cache_creation": {"ephemeral_5m_input_tokens": 2 * 10**6,
+                                    "ephemeral_1h_input_tokens": 10**6}}
+        self.assertAlmostEqual(audit_replay.cost_usd("claude-opus-5-6", usage), 4 + 2 * 5 + 8)
+        del usage["cache_creation"]
+        self.assertAlmostEqual(audit_replay.cost_usd("claude-opus-5-6", usage), 4 + 3 * 5)
+
+    def test_a_model_without_a_price_is_refused(self):
+        request = {"model": "claude-unknown", "messages": []}
+        look = {"request": request, "call": {"response": {"usage": {}}}, "jobs": [("full", 0)]}
+        with mock.patch.object(audit_replay, "planned", return_value=[look]), \
+                mock.patch.object(sys, "argv", ["audit_replay.py", "log", "--dry-run"]), \
+                mock.patch.object(sys, "stderr"), self.assertRaises(SystemExit) as stop:
+            audit_replay.main()
+        self.assertEqual(stop.exception.code, 2)
+
+    def test_a_reminder_after_an_empty_answer_is_no_new_look(self):
+        seen = {"messages": [{"role": "user", "content": [{"type": "image"}, {"type": "text"}]}]}
+        self.assertTrue(audit_replay.is_new_look(seen, {"repair_attempt": 0}))
+        self.assertFalse(audit_replay.is_new_look(seen, {"repair_attempt": 1}))
+
+    def test_what_a_check_dropped_was_not_played(self):
+        steps = [{"targets": {"right_z": 0.8}}, {"targets": {"right_gripper": 0.0}}]
+        answer = {"tool": "move_eef", "arguments": {"keyposes": steps}}
+        state = {"right_gripper": 1.0}
+        self.assertEqual(audit_analyze.resolve(answer, state, {})["jaws"], {"right_gripper": 0.0})
+        self.assertEqual(audit_analyze.resolve(answer, state, {}, played=1)["jaws"], {})
+        checks = lambda *said: {"checks": [  # noqa: E731
+            {"keypose": n, "status": status} for n, status in enumerate(said, 1)]}
+        turns = [{"llm_calls": [{"call_index": 1}, {"call_index": 2}],
+                  "decision": checks("as_intended", "state_alarm")},
+                 {"llm_calls": [{"call_index": 3}], "decision": checks("as_intended")},
+                 {"llm_calls": [{"call_index": 4}], "decision": None}]
+        with tempfile.TemporaryDirectory() as folder:
+            log = Path(folder) / audit_log.FILE_NAME
+            self.assertEqual(audit_analyze.stopped_sequences(log), {})
+            log.with_name("l4_inspect_transcript.json").write_text(json.dumps({"turns": turns}))
+            self.assertEqual(audit_analyze.stopped_sequences(log), {2: 2})
+
+    def fail(self, status, kind, **headers):
+        import anthropic
+        import httpx
+
+        response = httpx.Response(status, headers=headers, request=httpx.Request("POST", "http://x"))
+        body = {"type": "error", "error": {"type": kind, "message": "Said by the API."}}
+        return anthropic.APIStatusError("failed", response=response, body=body)
+
+    def test_a_stream_that_breaks_off_is_asked_again(self):
+        broken = self.fail(200, "overloaded_error")
+        with mock.patch.object(audit_replay.cm, "complete", side_effect=[broken, "answer"]), \
+                mock.patch.object(audit_replay.time, "sleep"):
+            self.assertEqual(audit_replay.ask(None, {}), "answer")
+        for refused in (self.fail(200, "invalid_request_error"), self.fail(400, "invalid_request_error")):
+            with mock.patch.object(audit_replay.cm, "complete", side_effect=[refused, "answer"]), \
+                    self.assertRaises(type(refused)):
+                audit_replay.ask(None, {})
+
+    def test_small_calls_pause_and_give_up(self):
+        busy, bad = self.fail(529, "overloaded_error"), self.fail(400, "invalid_request_error")
+        for failures, answer, attempts, pauses in (
+            ([busy], "answer", 2, 1),
+            ([busy] * 3, None, 3, 2),
+            ([bad], None, 1, 0),  # asking again cannot cure it
+            ([self.fail(429, "rate_limit_error", **{"retry-after": "60"})], None, 1, 0),  # too long
+        ):
+            record = {}
+            with mock.patch.object(small_call.claude_messages, "complete",
+                                   side_effect=[*failures, "answer"]), \
+                    mock.patch.object(small_call.time, "sleep") as sleep:
+                self.assertEqual(small_call.ask(None, {}, record), answer)
+            self.assertEqual((record["attempts"], sleep.call_count), (attempts, pauses))
+            self.assertEqual(record.get("error"), None if answer else "Said by the API.")
+
+
 class Recorder(fake_claude_api.FakeClaude):
     """The stand-in, keeping the requests themselves."""
 
@@ -601,14 +679,32 @@ class AuditLoopTest(unittest.TestCase):
                 raise ConnectionError("no route")
             return real(client, request, **kwargs)
 
-        with mock.patch.object(locate.claude_messages, "complete", dead):
+        with mock.patch.object(locate.claude_messages, "complete", dead), \
+                mock.patch.object(small_call.time, "sleep"):
             self.episode(L4_INSPECT_LOCATE_FIRST="1")
         _, plans = self.split()
         located = self.chunks[0].meta["trace"]["locate"]
-        self.assertEqual((located["status"], located["attempts"]), ("failed", 2))
+        self.assertEqual((located["status"], located["attempts"], located["error"]),
+                         ("failed", small_call.ATTEMPTS, "ConnectionError"))
         first = json.dumps(plans[0]["messages"])
         self.assertIn("fixed opening move", first)
         self.assertNotIn("Measured from the first", first)
+
+    def test_answers_to_an_older_recording_are_left_out(self):
+        path = self.episode(L4_INSPECT_AUDIT_LOG="1")
+        client = audit_replay.cm.make_client(api_key=OFFLINE_KEY, base_url=self.url, timeout_s=30)
+        ask = lambda: audit_replay.replay_episode(  # noqa: E731
+            path, client, repeats=2, arms=("full", "expected"), budget=audit_replay.Budget(5.0))
+        self.assertEqual(ask(), 2 + 3 * 3)
+        answers = path.with_name(audit_replay.OUTPUT_NAME)
+        rows = [json.loads(line) for line in answers.read_text().splitlines()]
+        rows = [{**row, "recorded_id": "msg_another_recording"} for row in rows]
+        answers.write_text("".join(json.dumps(row) + "\n" for row in rows))
+        self.assertTrue(all(not look["arms"] and len(look["full"]) == 1
+                            for look in audit_analyze.load_episode(path)["looks"]))
+        self.assertEqual(ask(), 2 + 3 * 3)
+        self.assertEqual([len(look["full"]) for look in audit_analyze.load_episode(path)["looks"]],
+                         [3, 3, 3, 3])
 
     def test_budget_stops_the_replay(self):
         path = self.episode(L4_INSPECT_AUDIT_LOG="1")

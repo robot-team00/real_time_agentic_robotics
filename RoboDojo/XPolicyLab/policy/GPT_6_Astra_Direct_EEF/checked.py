@@ -36,13 +36,13 @@ from .inspect import audit_log, claude_messages
 from .inspect.policy import InfrastructureFailure, RoboDojoActionSpec, encode_jpeg_data_uri
 from .inspect.types import Action, ActionChunk, Observation
 from .keyposes import KeyposeAgentPolicy
+from .small_call import ask
 
 SETTING = "L4_INSPECT_KEYPOSE_CHECK"
 MODEL_SETTING = "L4_INSPECT_KEYPOSE_CHECK_MODEL"
 DEFAULT_MODEL = "claude-opus-5-6"
 EFFORT = "low"
 MAX_TOKENS = 4000
-ATTEMPTS = 2
 #: Checks an episode may pay for. After that every sequence hands back after its first keypose.
 MAX_CHECKS = 60
 CHECK_LOG = "check_requests.jsonl"
@@ -283,22 +283,15 @@ class CheckedKeyposePolicy(KeyposeAgentPolicy):
         if self._checks_made >= MAX_CHECKS:
             return {**record, "error": f"{MAX_CHECKS} checks made", "latency_s": 0.0}
         self._checks_made += 1
-        for attempt in range(1, ATTEMPTS + 1):
-            record["attempts"] = attempt
-            try:
-                reply = claude_messages.complete(self._client._claude_client(), request)
-            except Exception as error:  # noqa: BLE001 - the planning call reports a dead API
-                keys = [key for _, key in getattr(self._client, "_keys", [])]
-                record["error"] = claude_messages.error_message(error, keys)
-                continue
+        keys = [key for _, key in getattr(self._client, "_keys", [])]
+        reply = ask(self._client._claude_client(), request, record, keys)
+        if reply is not None:
             record.update(usage=reply["usage"], timing=reply["timing"], stop=reply["stop_reason"])
             try:
                 answer = json.loads(reply["choices"][0]["message"]["content"])
                 record.update(status=str(answer["status"]), seen=str(answer["seen"]))
-                record.pop("error", None)
             except (json.JSONDecodeError, KeyError, TypeError):
                 record["error"] = "the check gave no usable answer"
-            break
         record["latency_s"] = time.monotonic() - started
         self._log_check(request, record)
         return record

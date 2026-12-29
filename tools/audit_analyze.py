@@ -54,7 +54,7 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "RoboDojo"))
 sys.path.insert(0, str(REPO / "tools"))
 
-from audit_replay import OUTPUT_NAME, WITHHELD, cost_usd, decision, is_look  # noqa: E402
+from audit_replay import OUTPUT_NAME, WITHHELD, belongs, cost_usd, decision, is_new_look  # noqa: E402
 from XPolicyLab.policy.GPT_6_Astra_Direct_EEF import pose  # noqa: E402
 from XPolicyLab.policy.GPT_6_Astra_Direct_EEF.inspect import audit_log  # noqa: E402
 
@@ -88,18 +88,20 @@ def measured_state(request: dict[str, Any]) -> dict[str, float]:
     return {name: float(value) for name, value in _STATE_LINE.findall(text)}
 
 
-def resolve(answer: dict[str, Any], state: dict[str, float], jaws: dict[str, float]) -> dict[str, Any]:
+def resolve(answer: dict[str, Any], state: dict[str, float], jaws: dict[str, float],
+            played: int | None = None) -> dict[str, Any]:
     """Where an answer would leave the arms, which arms it moves, what the jaws do.
 
     A dimension that is not named holds its measured value, as in the agent.
     ``jaws`` is what each gripper was last told, so that naming it again is no event.
+    ``played``: count only the first so many steps of a sequence.
     """
     arguments = answer["arguments"] if isinstance(answer["arguments"], dict) else {}
     steps = arguments.get("waypoints") or arguments.get("keyposes")
     if not steps and isinstance(arguments.get("targets"), dict):
         steps = [arguments["targets"]]
     end, events, told = dict(state), {}, dict(jaws)
-    for step in steps or []:
+    for step in (steps or [])[:played]:
         if isinstance(step, dict) and isinstance(step.get("targets"), dict):
             step = step["targets"]  # a checked keypose, with its expectation beside it
         for name, value in step.items() if isinstance(step, dict) else ():
@@ -195,8 +197,32 @@ def verdict(without: dict[str, Any], full: dict[str, Any], level: str) -> str:
     return "confirm" if without[level] >= 0.5 else "informative"
 
 
+def stopped_sequences(path: Path) -> dict[int, int]:
+    """The sequences a check stopped: call index -> how many of their keyposes were played."""
+    transcript = path.with_name("l4_inspect_transcript.json")
+    if not transcript.exists():
+        return {}
+    stopped = {}
+    for turn in json.loads(transcript.read_text(encoding="utf-8"))["turns"]:
+        checks = (turn.get("decision") or {}).get("checks") or []
+        if checks and checks[-1]["status"] != "as_intended" and turn["llm_calls"]:
+            stopped[turn["llm_calls"][-1]["call_index"]] = checks[-1]["keypose"]
+    return stopped
+
+
+def small_calls(path: Path) -> dict[str, Any]:
+    """The picture checks and the locating call of the episode, which have logs of their own."""
+    count, latency_s = 0, 0.0
+    for name, key in (("check_requests.jsonl", "check"), ("locate_requests.jsonl", "locate")):
+        if path.with_name(name).exists():
+            for _, call in audit_log.load_requests(path.with_name(name)):
+                count, latency_s = count + 1, latency_s + (call[key].get("latency_s") or 0.0)
+    return {"count": count, "latency_s": latency_s}
+
+
 def load_episode(path: Path) -> dict[str, Any]:
-    """Every call's figures, and every look with its answers in all arms."""
+    """Every planning call's figures, and every look with its answers in all arms."""
+    stopped = stopped_sequences(path)
     replayed: dict[int, dict[str, list[dict[str, Any]]]] = {}
     output = path.with_name(OUTPUT_NAME)
     if output.exists():
@@ -215,13 +241,14 @@ def load_episode(path: Path) -> dict[str, Any]:
             if block["type"] == kind and block["stop_s"] is not None
         )
         answer = decision(call["response"])
-        look = is_look(request)
+        look = is_new_look(request, call)
         if look:
             # The answer to the look before was carried out: its jaws hold now.
             jaws = pending["jaws"] if pending else jaws
             state = measured_state(request)
         resolved = resolve(answer, state, jaws)
-        pending = resolved
+        # What a check dropped was never asked of the jaws.
+        pending = resolve(answer, state, jaws, stopped.get(call["call_index"]))
         calls.append({
             "call_index": call["call_index"], "look": look, "tool": answer["tool"],
             "latency_s": call["latency_s"], "first_event_s": timing["first_event_s"],
@@ -237,16 +264,18 @@ def load_episode(path: Path) -> dict[str, Any]:
                      "release" if "open" in resolved["events"].values() else
                      "holding" if holding else "free")
             arms = {
-                arm: [resolve(row, state, jaws) for row in rows]
+                arm: [resolve(row, state, jaws) for row in rows if belongs(row, call)]
                 for arm, rows in replayed.get(call["call_index"], {}).items()
             }
+            arms = {arm: answers for arm, answers in arms.items() if answers}
             looks.append({
                 "call_index": call["call_index"], "phase": phase, "tool": answer["tool"],
                 "steps": resolved["steps"], "latency_s": call["latency_s"],
                 "full": [resolved, *arms.pop("full", [])], "arms": arms,
             })
         model = request["model"]
-    return {"path": str(path), "model": model, "calls": calls, "looks": looks}
+    return {"path": str(path), "model": model, "calls": calls, "looks": looks,
+            "small_calls": small_calls(path)}
 
 
 def analyse(paths: list[Path], rules: Rules = Rules()) -> dict[str, Any]:
@@ -262,6 +291,8 @@ def analyse(paths: list[Path], rules: Rules = Rules()) -> dict[str, Any]:
         "model": models.pop(), "episodes": len(episodes), "rules": asdict(rules),
         "calls": {"count": len(calls), **total,
                   "without_new_observation": {"count": len(again), "latency_s": sum(again)}},
+        "small_calls": {key: sum(episode["small_calls"][key] for episode in episodes)
+                        for key in ("count", "latency_s")},
         "arms": {}, "looks": [],
     }
     for n, episode in enumerate(episodes):
@@ -318,7 +349,10 @@ def analyse(paths: list[Path], rules: Rules = Rules()) -> dict[str, Any]:
 def show(result: dict[str, Any]) -> None:
     calls = result["calls"]
     print(f"{result['model']}: {result['episodes']} episodes, {calls['count']} calls, "
-          f"{len(result['looks'])} looks, ${calls['cost_usd']:.2f} for the episodes")
+          f"{len(result['looks'])} looks, ${calls['cost_usd']:.2f} for these calls")
+    if result["small_calls"]["count"]:
+        print(f"not in any figure below or above: {result['small_calls']['count']} picture checks and "
+              f"locating calls, {result['small_calls']['latency_s']:.1f} s")
     print(f"model time {calls['latency_s']:.1f} s = first event {calls['first_event_s']:.1f} "
           f"+ thinking {calls['thinking_s']:.1f} + tool call {calls['tool_s']:.1f} (+ rest)")
     again = calls["without_new_observation"]

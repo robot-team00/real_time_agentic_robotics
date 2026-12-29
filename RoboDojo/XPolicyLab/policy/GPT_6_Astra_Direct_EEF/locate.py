@@ -41,6 +41,7 @@ from .inspect.policy import (
 )
 from .inspect.types import ActionChunk, Observation
 from .policy import EefAgentPolicy
+from .small_call import ask
 
 SETTING = "L4_INSPECT_LOCATE_FIRST"
 MODEL_SETTING = "L4_INSPECT_LOCATE_MODEL"
@@ -50,7 +51,6 @@ DEFAULT_TOP_Z = 0.82
 CAMERA = "cam_head"
 EFFORT = "low"
 MAX_TOKENS = 4000
-ATTEMPTS = 2
 #: How long the episode waits for the places once the opening move has ended.
 MAX_WAIT_S = 20.0
 LOCATE_LOG = "locate_requests.jsonl"
@@ -246,28 +246,21 @@ class LocateFirst:
         )
         request = self._locate_request(image, observation.instruction or "")
         client = self._client._claude_client()
+        keys = [key for _, key in getattr(self._client, "_keys", [])]
         self._answer = answer = {}
 
         def point() -> None:
             started = time.monotonic()
-            for attempt in range(1, ATTEMPTS + 1):
-                answer["attempts"] = attempt
-                try:
-                    reply = claude_messages.complete(client, request)
-                except Exception as error:  # noqa: BLE001 - the planning call reports a dead API
-                    keys = [key for _, key in getattr(self._client, "_keys", [])]
-                    answer["error"] = claude_messages.error_message(error, keys)
-                    continue
+            reply = ask(client, request, answer, keys)
+            if reply is not None:
                 answer.update(
                     usage=reply["usage"], timing=reply["timing"], stop=reply["stop_reason"]
                 )
-                answer.pop("error", None)
                 try:
                     said = json.loads(reply["choices"][0]["message"]["content"])
                     answer["objects"] = list(said["objects"])
                 except (json.JSONDecodeError, KeyError, TypeError):
                     answer["error"] = "the call gave no usable answer"
-                break
             answer["latency_s"] = time.monotonic() - started
 
         self._request = request

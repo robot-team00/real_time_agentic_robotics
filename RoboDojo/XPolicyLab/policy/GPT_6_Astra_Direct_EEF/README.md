@@ -140,6 +140,7 @@ Planner overrides (environment):
 | `L4_INSPECT_KEYPOSE_CHECK_MODEL` | `claude-opus-5-6` | the model of that check |
 | `L4_INSPECT_LOCATE_FIRST` | `0` | `1`: a fixed opening move (both tools tilted down) is played without asking the model, and while it plays a small separate call points at the objects in the first head picture; code turns the pixels into world places, which the model gets with its first observation (`locate.py`). Uses the head camera's calibration, no depth. The result is in the transcript, under the first turn's `decision.locate`; the call does not count towards the call budget. Claude only |
 | `L4_INSPECT_LOCATE_MODEL` | `claude-haiku-5-5` | the model of that small call, always at effort `low` |
+| `ROBODOJO_LAYOUTS` | unset | `1,2`: evaluate these layouts of the task, in this order, instead of the first `EVAL_NUM` (`RoboDojo/env/seed_manager/seed_manager.py`) |
 | `L4_INSPECT_LOCATE_TOP_Z` | `0.82` | the world height, in metres, at which the top edges of the objects are assumed to lie (one picture has no depth; 0.82 fits the bowls of `stack_bowls`) |
 
 ## Notes

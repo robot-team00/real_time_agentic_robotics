@@ -67,24 +67,30 @@ WITHHELD = {
 }
 ARMS = ("full", *WITHHELD)
 DEFAULT_ARMS = ("full", "expected")
-#: $ per million tokens: input, output, cache read, 5-minute cache write.
-#: platform.claude.com/docs, pricing, read on 2026-12-28.
+#: $ per million tokens: input, output, cache read, cache write for 5 minutes and for 1 hour.
+#: platform.claude.com/docs, pricing, read on 2026-12-29. Haiku: prompts up to 100,000 tokens.
 PRICES = {
-    "claude-opus-5-6": (4.0, 20.0, 0.20, 5.0),
-    "claude-sonnet-5-6": (2.0, 10.0, 0.10, 2.5),
-    "claude-fable-5-2": (8.0, 40.0, 0.20, 10.0),
+    "claude-opus-5-6": (4.0, 20.0, 0.20, 5.0, 8.0),
+    "claude-sonnet-5-6": (2.0, 10.0, 0.10, 2.5, 4.0),
+    "claude-fable-5-2": (8.0, 40.0, 0.20, 10.0, 16.0),
+    "claude-haiku-5-5": (0.10, 0.50, 0.01, 0.125, 0.20),
 }
+#: Errors inside an answer that had begun to stream (HTTP 200) that asking again can cure.
+PASSING_ERRORS = ("overloaded_error", "api_error", "timeout_error")
 
 
 def cost_usd(model: str, usage: dict[str, Any]) -> float:
     if model not in PRICES:
         return float("nan")
-    into, out, read, write = PRICES[model]
+    into, out, read, write, write_1h = PRICES[model]
+    written = usage.get("cache_creation_input_tokens") or 0
+    hour = (usage.get("cache_creation") or {}).get("ephemeral_1h_input_tokens") or 0
     return (
         (usage.get("input_tokens") or 0) * into
         + (usage.get("output_tokens") or 0) * out
         + (usage.get("cache_read_input_tokens") or 0) * read
-        + (usage.get("cache_creation_input_tokens") or 0) * write
+        + (written - hour) * write
+        + hour * write_1h
     ) / 1e6
 
 
@@ -92,6 +98,23 @@ def is_look(request: dict[str, Any]) -> bool:
     """Whether the last turn brings new pictures (a refused move does not)."""
     last = request["messages"][-1]
     return last["role"] == "user" and any(b.get("type") == "image" for b in last["content"])
+
+
+def is_new_look(request: dict[str, Any], call: dict[str, Any]) -> bool:
+    """A look that is asked for the first time.
+
+    After an empty answer the agent asks again with a reminder in the same turn: the
+    pictures are still in it, but nothing new was seen.
+    """
+    return is_look(request) and not call.get("repair_attempt")
+
+
+def belongs(row: dict[str, Any], call: dict[str, Any]) -> bool:
+    """Whether a stored answer was given to this recording of the call.
+
+    Rows written before 2026-12-29 do not say; they are taken as they are.
+    """
+    return row.get("recorded_id") in (None, call["response"].get("id"))
 
 
 def fork(request: dict[str, Any], arm: str) -> dict[str, Any]:
@@ -128,7 +151,7 @@ def planned(path: Path, repeats: int, arms: Iterable[str]) -> list[dict[str, Any
     """The looks of one episode with the (arm, repeat) pairs each is asked in."""
     looks = []
     for request, call in audit_log.load_requests(path):
-        if not is_look(request):
+        if not is_new_look(request, call):
             continue
         first = not looks
         jobs = [("full", n) for n in range(repeats) if "full" in arms]
@@ -165,7 +188,10 @@ def ask(client: Any, request: dict[str, Any], retries: int = 4) -> dict[str, Any
         except (anthropic.APIConnectionError, ConnectionError) as error:
             failure: Exception = error
         except anthropic.APIStatusError as error:
-            if error.status_code not in (408, 409, 429) and error.status_code < 500:
+            body = error.body if isinstance(error.body, dict) else {}
+            kind = (body.get("error") or {}).get("type")
+            broke_off = error.status_code == 200 and kind in PASSING_ERRORS
+            if not broke_off and error.status_code not in (408, 409, 429) and error.status_code < 500:
                 raise
             failure = error
         if attempt == retries:
@@ -178,11 +204,15 @@ def replay_episode(path: Path, client: Any, *, repeats: int, arms: Iterable[str]
                    budget: Budget, workers: int = 4) -> int:
     """Ask one episode's looks in order, so that each finds the cache of the one before."""
     output = path.with_name(OUTPUT_NAME)
+    looks = planned(path, repeats, arms)
+    recorded = {look["call"]["call_index"]: look["call"] for look in looks}
     done = set()
     if output.exists():
         for line in output.read_text(encoding="utf-8").splitlines():
             row = json.loads(line)
-            done.add((row["call_index"], row["arm"], row["repeat"]))
+            call = recorded.get(row["call_index"])
+            if call is not None and belongs(row, call):
+                done.add((row["call_index"], row["arm"], row["repeat"]))
     lock = threading.Lock()
     asked = 0
 
@@ -197,6 +227,7 @@ def replay_episode(path: Path, client: Any, *, repeats: int, arms: Iterable[str]
         budget.add(spent)
         row = {
             "call_index": look["call"]["call_index"],
+            "recorded_id": look["call"]["response"].get("id"),
             "arm": arm,
             "repeat": repeat,
             **decision(completion),
@@ -211,7 +242,7 @@ def replay_episode(path: Path, client: Any, *, repeats: int, arms: Iterable[str]
 
     pending: list[Any] = []
     with ThreadPoolExecutor(workers) as pool:
-        for look in planned(path, repeats, arms):
+        for look in looks:
             for future in [future for future in pending if future.done()]:
                 future.result()  # an answer the API rejected stops the replay here
             index = look["call"]["call_index"]
@@ -244,6 +275,10 @@ def main() -> int:
     total, estimate = 0, 0.0
     for path in args.logs:
         looks = planned(path, args.repeats, arms)
+        unpriced = {look["request"]["model"] for look in looks} - set(PRICES)
+        if unpriced:
+            parser.error(f"{path}: no price for {', '.join(sorted(unpriced))}, so --max-usd "
+                         "could not stop the replay: add it to PRICES")
         count = sum(len(look["jobs"]) for look in looks)
         # An answer in an arm is taken to cost what the recorded one did.
         cost = sum(

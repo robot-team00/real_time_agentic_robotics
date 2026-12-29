@@ -172,7 +172,10 @@ class GraspTrials(api.FakeClaude):
             while self.queue and self.queue[0][0].rsplit(" ", 1)[1] in ("carry", "level", "down"):
                 arm = json.loads(self.queue[0][0].rsplit(" ", 1)[0])["arm"]
                 jaw = float(re.findall(rf"^{arm}_gripper=([\d.]+)", said, re.MULTILINE)[-1])
-                if jaw > HOLD:
+                # The text gives two decimals: 0.01 may be a thin rim that is still held.
+                # Going on with an empty hand does no harm, letting go of a held bowl does;
+                # ``score`` reads the exact values.
+                if jaw >= 0.01:
                     break
                 self.queue.pop(0)
         if not self.queue:
@@ -230,6 +233,10 @@ def main() -> None:
     if args.score:
         print(json.dumps(score(args.score), indent=1))
         return
+    simulated = os.environ.get("ROBODOJO_LAYOUTS", "").strip()
+    if simulated and simulated.split(",") != args.layouts.split(","):
+        parser.error(f"--layouts {args.layouts} is not what the simulator will play "
+                     f"(ROBODOJO_LAYOUTS={simulated}): the grasps would aim at another layout's bowls")
     fake = GraspTrials([int(v) for v in args.layouts.split(",")], args.round, args.design, log_path=args.log)
     server = api.serve(fake, "127.0.0.1", args.port)
     print(f"stand-in for the Claude Messages API on port {server.server_address[1]}: grasp trials, "
