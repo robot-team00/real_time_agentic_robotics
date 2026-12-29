@@ -11,6 +11,38 @@
 3. **The long calls are mostly the early ones that work out where the bowls are.** With a fixed opening move and a small model that finds the bowls first, the time to the first grasp fell to 28 % of the stock agent's (lower in all 13 layouts).
 4. **Without picture checks between the moves, cost and model time fall to 40 % and 44 % of the stock agent's** (layouts 0–12, 12 of 13 successes against 11, criteria fixed before the run). With the checks almost all of the saving was spent on them. One episode per layout, on layouts seen before: the joint experiment has to confirm it.
 
+### What the idea gives, exactly
+
+The idea has two parts, and only the second one saves anything.
+
+- **The audit is a measurement.** It says which looks change the decision and why. By itself it makes no robot faster or cheaper.
+- **The method that follows from it** ("state" in section 4): a small call finds the objects first, the planning model decides up to 5 moves per call, and between these moves no picture is looked at. Only the robot's own state is read, which is free.
+
+What the method gives against the stock agent, per episode, on layouts 0–12:
+
+| | Stock | Method | Change | How sure |
+|---|---|---|---|---|
+| Cost | $0.90 | **$0.36** | **−60 %** | shown: criterion fixed before the run, lower in 12 of 13 layouts, p < 0.001 |
+| Model time (the robot waits) | 183 s | **81 s** | **−56 %** | shown in the same way; −50 % if the faster API of that day is taken out |
+| Model time to the first grasp | 53 s | **14 s** | **−74 %** | lower in 13 of 13; confirmed for "locate" on 8 new layouts |
+| Planning calls | 32 | **14** | −56 % | lower in 12 of 13 |
+| Success | 11/13 (95 % interval 58 to 96 %) | 12/13 (67 to 99 %) | – | **no difference can be claimed, in either direction** |
+| Robot motion | 15 s | 15 s | – | no difference |
+
+**Where the saving comes from: fewer calls, not shorter ones.** A call takes 5.7 s in both conditions and costs $0.028 (stock) and $0.025 (method). Of the 1327 s saved in total, 505 s lie before the first grasp and 823 s after it.
+
+**What it does not give, or what is not known:**
+
+- **It is not real time yet.** The robot still waits 81 s per episode for 15 s of motion. The wait at each call is as long as before; rah's planning ahead and looking while moving work on that part.
+- **Equal success is not shown.** To show that success is not more than 10 points worse would take about 110 episodes per condition (true rate 90 %, power 80 %).
+- **Which part does how much is not separated.** Several moves per call alone did not save tokens (layouts 3–7: 97,000 against 87,000 with the stock agent), and locating with picture checks saved only 8 % of the cost. The saving appeared when all three came together: locating, several moves per call, no pictures in between.
+- **It helps least when a bowl is dropped.** Layout 5 failed (stock failed there too), and layout 7 cost more than stock ($0.92 against $0.64), where stock gave up.
+- One task, one model, one episode per layout, and layouts that were seen during development. The joint experiment has to confirm it on new layouts and a second task.
+
+**In one sentence:** in more than half of its looks the model decides the same without the new pictures, and an agent that no longer looks between moves it has already planned did the task at 40 % of the cost and 44 % of the model time, with no sign so far of failing more often than the stock agent (one episode per layout).
+
+(Calculations: `runs/closedstate-20261229/analysis.txt` and `effect.txt` on the pod. The split into calls, time per call, and before and after the first grasp was made after the results were known.)
+
 ## 2. The audit: which call is needed, and why
 
 Every recorded call that brought new pictures (a "look") was asked again in two ways.
@@ -76,10 +108,10 @@ The first two rows cover all 377 looks. Opus was asked about 114 of them: all 38
 
 - **Shown for "locate":** the time to the first grasp. The criterion fixed before the runs was met on 8 new layouts (lower in all 8).
 - **Shown for "state":** cost and model time. Geometric mean of the ratios to stock 0.36 [0.28, 0.49] and 0.38 [0.28, 0.51], lower in 12 of 13 layouts, p < 0.001; where both succeeded 0.31 and 0.31, lower in 11 of 11. The API was faster that day (91 against 80 output tokens per second); by output tokens the ratio of the sums is 0.50, not 0.44. The state check's limits and the instructions also differ from "locate", so the gain over it is not due to the pictures alone. The one failure (layout 5) lost bowls several times; stock failed there too. Details: `results/no-picture-checks-layouts-0-12.md`.
-- **Where that gain comes from:** the stock agent's first call, which always ends in the same opening move, takes 186 of its 686 s. Not asking for it saves that much. The rest, about 500 s down to 190 s, comes with being told where the bowls are and with planning several moves per call; "check" alone, without locating, did not shorten this part (layouts 0–7: stock 425 s, check 476 s, locate 104 s).
+- **Where the gain to the first grasp comes from:** the stock agent's first call, which always ends in the same opening move, takes 186 of its 686 s. Not asking for it saves that much. The rest, about 500 s down to 190 s, comes with being told where the bowls are and with planning several moves per call; "check" alone, without locating, did not shorten this part (layouts 0–7: stock 425 s, check 476 s, locate 104 s).
 - **Not shown for "locate":** the total model time. The geometric mean of the ratios is 0.78 (95 % interval 0.58 to 1.03, p = 0.22). Nor can this many episodes say anything about a difference in success.
 - **With picture checks, fewer calls hardly made it cheaper.** On layouts 0–12 the planning calls fell by 45 %, and so did their cost ($11.71 → $6.48). The picture checks then cost $4.24, so only 8 % was saved. Without the checks ("state") 60 % was saved: more than the 45 % expected, because the 41 sequences that were stopped in "locate" (4 in "state") had each cost another planning call.
-- **Half the calls is not half the time.** "Check" halved the calls (299 → 152), but the output tokens only fell from 142,000 to 123,000: the thinking moved into fewer, longer calls. With sequences and no checks (layouts 3–7) there were even more tokens than with the stock agent (97,000 against 87,000). For Opus 5.6, playing several moves per call has therefore not been shown to save time by itself. rah's records with Fable 5.2 look better than that. This is an open question for the joint experiment.
+- **Half the calls is not half the time.** "Check" halved the calls (299 → 152), but the output tokens only fell from 142,000 to 123,000: the thinking moved into fewer, longer calls. With sequences and no checks (layouts 3–7) there were even more tokens than with the stock agent (97,000 against 87,000). For Opus 5.6, playing several moves per call has therefore not been shown to save time by itself. In "state", together with locating, the tokens did fall (layouts 0–12: 191,000 → 96,000). rah's records with Fable 5.2 look better than that. This is an open question for the joint experiment.
 - Stock and locate ran on different days, at 80 and 90 output tokens per second. Part of the difference in time may be the speed of the API.
 - The call limit was 60 for the stock agent on layouts 3–12 and 40 everywhere else. Three episodes used all their calls: stock on layout 5 (60, failed), check on layout 7 (40, failed) and stock on layout 2 (40, succeeded with the last one).
 - **"No extra wait" for the locating call holds only here.** The simulator runs slower than real time, so the small call (1.5 to 2.3 s) was always back before the opening move had been simulated. The move itself lasts 0.76 s. In real time the robot would wait about 1.1 s more per episode (at most 1.5 s).
@@ -125,6 +157,8 @@ For ordinary moves (about 8 cm and 20 cm) the planner returned very long paths. 
 - The cause is unknown. It may lie in the shared code or in the port, so I have not changed anything.
 
 ---
+**Added on 2026-12-29 after the review:** the condition "state" (section 4) and "What the idea gives, exactly" (section 1).
+
 **Changed by the review of 2026-12-29**
 - Section 2 now gives all three classes, the chance level and the causes. The earlier version gave only the 56 % and could be read as if the pictures had been needed in the other 44 %.
 - Section 4 now says where the gain at the start comes from, that fewer calls did not mean fewer tokens, that the call limits differed, and that the locating call would cost about 1 s in real time.
