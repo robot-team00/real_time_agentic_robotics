@@ -10,6 +10,8 @@
 #   tools/agent_offline_run.sh [task] [options of fake_claude_api.py]
 #   tools/agent_offline_run.sh general_pickup --moves 5 --think-s 2
 #
+# OFFLINE_STANDIN=<file> starts another stand-in instead (tools/grasp_trials.py).
+#
 # Run it inside claude-<you> or shell-<you>. It starts the simulator, so the rule of the shared
 # pod applies: one simulation at a time (rtar-sim-status).
 set -euo pipefail
@@ -26,7 +28,7 @@ fi
 out="$RTAR_AUTHOR_DIR/runs/offline-$(date -u +%Y%m%dT%H%M%SZ)"
 mkdir -p "$out"
 port=$(python -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
-python "$RTAR_AUTHOR_DIR/tools/fake_claude_api.py" --port "$port" --log "$out/requests.jsonl" "$@" \
+python "${OFFLINE_STANDIN:-$RTAR_AUTHOR_DIR/tools/fake_claude_api.py}" --port "$port" --log "$out/requests.jsonl" "$@" \
     > "$out/standin.log" 2>&1 &
 standin=$!
 trap 'kill "$standin" 2>/dev/null || true' EXIT
