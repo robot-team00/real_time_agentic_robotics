@@ -5,6 +5,7 @@ Start with these two:
 - [summary.md](summary.md): what was done and found so far.
 - [joint-design.md](joint-design.md): draft design of the joint experiment. Section 1 lists what rah has to decide. Nothing in it has been run yet.
 - [related-work.md](related-work.md): the closest papers and what can still be claimed as new.
+- [check_30_scenes.html](check_30_scenes.html): sheet for a person to check 30 recorded scenes, one question each. GitHub does not display it: download it and open it in a browser, then send the copied answers to cho. Claude's labels for these scenes are left out on purpose until the answers are in.
 
 All numbers come from Isaac Sim 6.1 with the unofficial RoboDojo port and are not comparable with RoboDojo's published results. The labels of causes were given by Claude and have not been checked by a person.
 
