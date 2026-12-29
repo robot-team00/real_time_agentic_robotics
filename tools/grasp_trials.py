@@ -12,6 +12,9 @@ started by ``tools/agent_offline_run.sh`` in place of the usual one:
 Each of the ten bowls gets the four combinations of angle (straight, 35 degrees along the
 wall) and depth (hand at z 0.803, 0.812) in four rounds. The places of the bowls come from
 the layout files: this measures the grasp, not the model. ``--score`` reads the transcripts.
+
+``--design distance`` varies how far the hand is from the middle of the bowl instead (74 or
+82 mm), at both angles and at two places on the rim, in eight rounds.
 """
 
 from __future__ import annotations
@@ -36,6 +39,9 @@ BOWLS = {1: {"left": 0, "right": 2}, 2: {"left": 1, "right": 2}, 4: {"left": 2, 
 TILTS, DEPTHS = (0, 35), (0.803, 0.812)
 #: From the middle of the bowl to the hand, mm: what the model used was 69 to 82.
 AIMS = (74, 78, 82)
+#: The second design: the depth the model used most, and two places on the rim (degrees from
+#: the middle of the outer side), so that no grasp of the first design is played again.
+FAR, DEPTH, AROUND = (74, 82), 0.808, (8, -8)
 HOLD = 0.012  # a held 160 mm bowl never read less in the recorded episodes
 HOMES = {"left": (-0.3, -0.202), "right": (0.3, -0.202)}
 
@@ -51,6 +57,22 @@ def trials(layout: int, turn: int) -> list[dict[str, Any]]:
     # Rounds 0 and 3 begin with the straight grasp, rounds 1 and 2 with the tilted one, and
     # each arm begins twice: neither the angle nor the arm goes with the order.
     return out if turn < 2 else out[::-1]
+
+
+def distance_trials(layout: int, turn: int) -> list[dict[str, Any]]:
+    """Eight cells for each bowl. The arm that begins follows the parity of the round, so for
+    every bowl each distance, angle and place comes first in the episode as often as second."""
+    out = []
+    for arm, index in BOWLS[layout].items():
+        number = 2 * list(BOWLS).index(layout) + (arm == "right")
+        cell = turn ^ (3 * number % 8)
+        out.append({"layout": layout, "round": turn, "arm": arm, "bowl": index,
+                    "tilt": TILTS[cell >> 1 & 1], "z": DEPTH, "aim_mm": FAR[cell & 1],
+                    "around": AROUND[cell >> 2]})
+    return out[::-1] if turn.bit_count() % 2 else out
+
+
+DESIGNS = {"tilt": trials, "distance": distance_trials}
 
 
 def places(layout: int) -> list[tuple[float, float]]:
@@ -78,8 +100,9 @@ def carry_direction(layout: int, index: int, start: tuple[float, float]) -> tupl
 
 
 class GraspTrials(api.FakeClaude):
-    def __init__(self, layouts: list[int], turn: int, **kwargs: Any) -> None:
+    def __init__(self, layouts: list[int], turn: int, design: str = "tilt", **kwargs: Any) -> None:
         super().__init__(**kwargs)
+        self.trials = DESIGNS[design]
         self.layouts, self.turn, self.episode = layouts, turn, -1
         self.queue: list[tuple[str, list[list[dict[str, Any]]]]] = []
 
@@ -87,7 +110,9 @@ class GraspTrials(api.FakeClaude):
     def _steps(self, trial: dict[str, Any]) -> list[tuple[str, list[list[dict[str, Any]]]]]:
         arm, side = trial["arm"], -1 if trial["arm"] == "left" else 1
         cx, cy = places(trial["layout"])[trial["bowl"]]
-        x, y, z, tilt = cx + side * trial["aim_mm"] / 1000, cy, trial["z"], trial["tilt"]
+        around, reach = math.radians(trial.get("around", 0)), trial["aim_mm"] / 1000
+        x, y = cx + side * reach * math.cos(around), cy + reach * math.sin(around)
+        z, tilt = trial["z"], trial["tilt"]
         lean = math.radians(tilt)
         dx, dy = carry_direction(trial["layout"], trial["bowl"], (x, y))
 
@@ -129,7 +154,7 @@ class GraspTrials(api.FakeClaude):
             self.episode += 1
             layout = self.layouts[self.episode % len(self.layouts)]
             self.queue = [(f"{json.dumps(t)} {name}", steps)
-                          for t in trials(layout, self.turn) for name, steps in self._steps(t)]
+                          for t in self.trials(layout, self.turn) for name, steps in self._steps(t)]
             self.alternative = 0
         elif "_z=" not in said:  # refused: no new observation came with the answer
             self.alternative += 1
@@ -199,12 +224,13 @@ def main() -> None:
     parser.add_argument("--log", default=None)
     parser.add_argument("--layouts", default="1,2,4,5,7")
     parser.add_argument("--round", type=int, default=0)
+    parser.add_argument("--design", choices=DESIGNS, default="tilt")
     parser.add_argument("--score", nargs="+", help="transcripts to read instead of serving")
     args = parser.parse_args()
     if args.score:
         print(json.dumps(score(args.score), indent=1))
         return
-    fake = GraspTrials([int(v) for v in args.layouts.split(",")], args.round, log_path=args.log)
+    fake = GraspTrials([int(v) for v in args.layouts.split(",")], args.round, args.design, log_path=args.log)
     server = api.serve(fake, "127.0.0.1", args.port)
     print(f"stand-in for the Claude Messages API on port {server.server_address[1]}: grasp trials, "
           "no model is called", flush=True)
