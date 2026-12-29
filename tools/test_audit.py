@@ -273,6 +273,31 @@ class CheckedTest(unittest.TestCase):
         self.assertEqual(len(played), len(self.outcome.chunk.actions))
         self.assertIn("500 mm", self.agent._trace["states"][0]["alarm"])
 
+    def test_the_state_alone(self):
+        plain = [k["targets"] for k in self.SEQUENCE]
+        setting = {"L4_INSPECT_KEYPOSE_CHECK": "state"}
+        played = self.play(keyposes=plain, **setting)
+        self.assertEqual((len(played), self.asked), (len(self.outcome.chunk.actions), []))
+        self.assertEqual([s["alarm"] for s in self.agent._trace["states"]], [""] * 3)
+        self.assertNotIn("checks", self.agent._trace)
+        # An arm far off drops the rest, without a call.
+        self.off = 0.026
+        played = self.play(keyposes=plain, **setting)
+        self.assertLess(len(played), len(self.outcome.chunk.actions))
+        self.assertEqual(self.asked, [])
+        self.assertEqual([c["status"] for c in self.agent._trace["checks"]], ["state_alarm"])
+        text = self.agent._observation_message(observation(9))["content"][0]["text"]
+        self.assertIn("stopped after keypose 1 of 4, because the right arm ended 26 mm", text)
+        # The model is told what is looked at and what is not, and asked for nothing unread.
+        said = self.agent._system_message() + json.dumps(self.agent._build_tools(spec()))
+        self.assertIn("no pictures in between", said)
+        self.assertIn("A gripper may be named in any keypose", said)
+        for wrong in ("quick check", "expect`", "only in the last keypose"):
+            self.assertNotIn(wrong, said)
+        for mode in ("1", "pass"):
+            self.play("as_intended", "as_intended", "failed_or_unexpected", L4_INSPECT_KEYPOSE_CHECK=mode)
+            self.assertIn("quick check compares new pictures", self.agent._system_message())
+
     def test_only_checked_sequences_may_grasp_in_between(self):
         plain = policy(Planner(), L4_INSPECT_EEF_KEYPOSES="5")
         outcome = plain._handle_motion(
@@ -614,7 +639,8 @@ class AuditLoopTest(unittest.TestCase):
 
     def test_locate_first_through_the_whole_loop(self):
         for keyposes in ({}, {"L4_INSPECT_EEF_KEYPOSES": "5"},
-                         {"L4_INSPECT_EEF_KEYPOSES": "5", "L4_INSPECT_KEYPOSE_CHECK": "1"}):
+                         {"L4_INSPECT_EEF_KEYPOSES": "5", "L4_INSPECT_KEYPOSE_CHECK": "1"},
+                         {"L4_INSPECT_EEF_KEYPOSES": "5", "L4_INSPECT_KEYPOSE_CHECK": "state"}):
             path = self.episode(L4_INSPECT_AUDIT_LOG="1", L4_INSPECT_LOCATE_FIRST="1",
                                 L4_INSPECT_MODEL="claude-opus-5-6", **keyposes)
             self.assertEqual({record["status"] for record in self.fake.records}, {200})

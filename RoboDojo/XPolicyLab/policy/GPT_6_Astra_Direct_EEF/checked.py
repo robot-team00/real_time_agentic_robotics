@@ -19,6 +19,10 @@ shut on a thin rim too, and when they are closed on purpose to push. The picture
 ``L4_INSPECT_KEYPOSE_CHECK=pass`` is the control: the planning model is told exactly the
 same, but no check is made and every sequence plays to its end. What the check is worth is
 the difference between the two. What the state would have said is only written down.
+
+``L4_INSPECT_KEYPOSE_CHECK=state`` keeps the free half: the state is read after every
+keypose and hands back as above, but no picture is looked at in between. The planning model
+is told so, and it is not asked for expectations, because nobody would read them.
 """
 
 from __future__ import annotations
@@ -57,7 +61,12 @@ STATE_ALARM = "state_alarm"
 ARRIVAL_MM = 25.0
 SHUT_JAW = 0.002
 HELD_JAW = 0.01
-MODES = ("0", "1", "pass")
+MODES = ("0", "1", "state", "pass")
+#: The rule of the plain sequences that this policy lifts, and what it says instead.
+JAWS_LAST = "A gripper may be named only in the last keypose."
+JAWS_ANYWHERE = (
+    "A gripper may be named in any keypose and moves once the arm has arrived there."
+)
 
 # The wording measured offline on 377 recorded moves, plus the expectation, which the
 # recorded moves did not have.
@@ -98,7 +107,10 @@ CHECK_FORMAT = {
 
 
 def check_mode(env: Mapping[str, str]) -> str:
-    """``0`` (off), ``1`` (check) or ``pass`` (same prompt, no check, always go on)."""
+    """``0`` (off), ``1`` (pictures and state), ``state`` (state only) or ``pass``.
+
+    ``pass`` gives the same prompt as ``1``, but nothing is checked and every sequence goes on.
+    """
     value = str(env.get(SETTING) or "0").strip()
     if value not in MODES:
         raise InfrastructureFailure(f"{SETTING}={value!r} must be one of {', '.join(MODES)}")
@@ -113,7 +125,8 @@ class CheckedKeyposePolicy(KeyposeAgentPolicy):
     def __init__(self, **kwargs: Any) -> None:
         env = kwargs.get("env") or {}
         self._check_model = str(env.get(MODEL_SETTING) or DEFAULT_MODEL).strip()
-        self._checking = check_mode(env) == "1"
+        self._mode = check_mode(env)
+        self._checking = self._mode == "1"
         super().__init__(**kwargs)
         if self._checking and not getattr(self._client, "uses_messages_api", lambda: True)():
             raise InfrastructureFailure(f"{SETTING}=1 needs a Claude planner")
@@ -136,6 +149,9 @@ class CheckedKeyposePolicy(KeyposeAgentPolicy):
     def _build_tools(self, action_spec: RoboDojoActionSpec) -> list[dict[str, Any]]:
         move, *others = super()._build_tools(action_spec)
         function = move["function"]
+        if self._mode == "state":
+            function["description"] = function["description"].replace(JAWS_LAST, JAWS_ANYWHERE)
+            return [move, *others]
         _, _, each = function["description"].partition("\n\nEach keypose: ")
         function["description"] = (
             f"Play 1 to {self._max_keyposes} keyposes in order. Each keypose has `targets`, a "
@@ -163,6 +179,16 @@ class CheckedKeyposePolicy(KeyposeAgentPolicy):
         return [move, *others]
 
     def _sequence_text(self) -> str:
+        if self._mode == "state":
+            return (
+                f"One move_eef call may carry up to {self._max_keyposes} keyposes, played in "
+                "order with no pictures in between. After each one only the robot's own state "
+                "is read: if an arm ended far from its target, or jaws that held something "
+                "have gone fully shut, the rest is dropped and you decide again from a new "
+                "observation. Nothing else is noticed. So plan as many keyposes in one call as "
+                "you can already decide, grasping and releasing included, and end the call "
+                "where you need to see the objects."
+            )
         return (
             f"One move_eef call may carry up to {self._max_keyposes} keyposes, played in "
             "order. After each one a quick check compares new pictures with your `expect` for "
@@ -172,6 +198,8 @@ class CheckedKeyposePolicy(KeyposeAgentPolicy):
         )
 
     def _read_keypose(self, raw: Any) -> tuple[Any, str, str | None]:
+        if self._mode == "state":
+            return super()._read_keypose(raw)
         if not isinstance(raw, Mapping) or "targets" not in raw:
             return None, "", "must be an object with `targets` and `expect`"
         expect = raw.get("expect")
@@ -207,7 +235,8 @@ class CheckedKeyposePolicy(KeyposeAgentPolicy):
         state = self._read_state(step, before, after)
         if not self._checking:
             self._trace.setdefault("states", []).append({"keypose": number, **state})
-            return True
+            if self._mode == "pass" or not state["alarm"]:
+                return True
         if state["alarm"]:
             record = {
                 "keypose": number,
@@ -357,6 +386,8 @@ class CheckedKeyposePolicy(KeyposeAgentPolicy):
                 "held_jaw": HELD_JAW,
             }
             if self._checking
+            else {"arrival_mm": ARRIVAL_MM, "shut_jaw": SHUT_JAW, "held_jaw": HELD_JAW}
+            if self._mode == "state"
             else "pass"
         )
         return config
