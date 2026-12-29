@@ -18,6 +18,7 @@ All numbers come from Isaac Sim 6.1 with the unofficial RoboDojo port and are no
 | Finding the bowls first, first run (invalid, defect) | [plan](plans/locate-first-run.md) | [result](results/locate-first-run-with-defect.md) |
 | The same, rerun on layouts 3-7 | [plan](plans/locate-rerun-layouts-3-7.md) | [result](results/locate-rerun-layouts-3-7.md) |
 | The same, layouts 0-2 and 8-12 | [plan](plans/locate-layouts-0-2-and-8-12.md) | [result](results/locate-layouts-0-2-and-8-12.md) |
+| The same without picture checks, layouts 0-12 | [plan](plans/no-picture-checks-layouts-0-12.md) | [result](results/no-picture-checks-layouts-0-12.md) |
 | When checks helped, and why bowls were dropped | none, exploratory | [result](results/checks-and-drops.md) |
 | Dropped bowls: angle and depth of the grasp | [plan](plans/grasp-angle-and-depth.md), [addition](plans/grasp-angle-and-depth-addition.md) | [result](results/grasp-angle-and-depth.md) |
 | Dropped bowls: distance of the hand from the centre | [plan](plans/grasp-distance.md) | [result](results/grasp-distance.md) |

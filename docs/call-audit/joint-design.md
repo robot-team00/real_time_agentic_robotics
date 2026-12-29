@@ -48,7 +48,7 @@
 | **Combined** | rah's method + fixed opening move + Haiku 5.5 finds the bowls meanwhile and the model is told |
 
 - `repeat` is left out because the model never called it in rah's records.
-- **cho's picture check is not part of the combined method.** It took 24 % of the model time and changed the next decision in 4.6 % of 452 checks. rah's "looking while moving" does the same job without waiting. In the paper the picture check only serves as evidence for the audit.
+- **cho's picture check is not part of the combined method.** It took 24 % of the model time and changed the next decision in 4.6 % of 452 checks. rah's "looking while moving" does the same job without waiting. In the paper the picture check only serves as evidence for the audit. Tested on 2026-12-29 on layouts 0–12: without it, but with the free check of the robot's state, the agent cost 40 % of stock and took 44 % of its model time, with 12 of 13 successes against 11 (`results/no-picture-checks-layouts-0-12.md`). These layouts had been seen before, so the joint experiment has to confirm it.
 - Both of us have an arrival check and a grasp check. Only rah's are switched on.
 - This design cannot tell which part of rah's method did the work, nor separate the fixed opening from the locating. In cho's records the skipped first call alone accounts for 186 of the 496 s saved before the first grasp. A comparison part by part was left out because of its cost.
 

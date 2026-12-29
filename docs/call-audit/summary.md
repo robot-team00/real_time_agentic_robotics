@@ -9,7 +9,7 @@
 1. **In 56 % of the looks the model would have done the same without the new pictures.** In 14 % the pictures clearly changed the decision. In the other 30 % the model does not even agree with itself when it is asked again with the same pictures.
 2. **Which looks matter cannot be told in advance from the robot's state alone.**
 3. **The long calls are mostly the early ones that work out where the bowls are.** With a fixed opening move and a small model that finds the bowls first, the time to the first grasp fell to 28 % of the stock agent's (lower in all 13 layouts).
-4. **The total time is not shown to be shorter.** The picture checks between moves and the recovery of dropped bowls used up the gain.
+4. **Without picture checks between the moves, cost and model time fall to 40 % and 44 % of the stock agent's** (layouts 0–12, 12 of 13 successes against 11, criteria fixed before the run). With the checks almost all of the saving was spent on them. One episode per layout, on layouts seen before: the joint experiment has to confirm it.
 
 ## 2. The audit: which call is needed, and why
 
@@ -52,7 +52,7 @@ A small call gets the description and targets of the last move and the pictures 
 
 The first two rows cover all 377 looks. Opus was asked about 114 of them: all 38 unexpected ones and a sample of the others.
 
-**In use it gave little for the time it took.** Of 452 picture checks in the simulator, 21 (4.6 %) changed the next decision. The useful ones are not concentrated at any one kind of moment, so there is no good rule for checking less often. In the "locate" condition the checks took 24 % of the model time. Whether leaving them out makes things worse is not settled (layouts 3 to 7: 4 of 5 successes with checks, 3 of 5 with sequences only).
+**In use it gave little for the time it took.** Of 452 picture checks in the simulator, 21 (4.6 %) changed the next decision. The useful ones are not concentrated at any one kind of moment, so there is no good rule for checking less often. In the "locate" condition the checks took 24 % of the model time. Leaving them out made the agent much cheaper and faster (section 4, "State"). Whether it fails more often is not settled: 12 of 13 successes without and 13 of 13 with checks; earlier, without locating, 3 of 5 and 4 of 5.
 
 **Is 4.6 % at odds with the 14 to 16 % above?** No, the two measure different moments. The checks sit between moves that the planning model had already decided to do in one go, which are the easier ones. The end of every sequence, where the planning model looks for itself, has no check. And a check does not react to a mere difference in order.
 
@@ -61,22 +61,24 @@ The first two rows cover all 377 looks. Opus was asked about 114 of them: all 38
 - **Stock:** the agent on `main`, one move per call.
 - **Check:** up to 5 moves planned per call, and Opus checks the pictures between the moves.
 - **Locate:** check + a fixed opening move + Haiku 5.5 marks the bowls in the first picture meanwhile, and code turns the marks into coordinates for the planning model (error 0 to 11 mm).
+- **State:** locate without any picture between the moves. Only the robot's own state is read, which is free: an arm more than 25 mm off its target, or a hand that lost what it held, stops the sequence. The model is told so.
 
-| | Stock | Check | Locate |
-|---|---|---|---|
-| **Layouts 0–7:** success | 6/8 | 7/8 | 8/8 |
-| Planning calls | 299 | 152 | 137 |
-| Model time (checks included) | 1761 s | 1533 s | 1247 s |
-| **Layouts 0–12:** success | 11/13 | – | 13/13 |
-| Planning calls | 420 | – | 230 |
-| Model time to the first grasp | 686 s | – | **190 s** |
-| Model time (checks included) | 2385 s | – | 1992 s |
-| Cost | $11.71 | – | $10.72 (planning $6.48, checks $4.24) |
+| | Stock | Check | Locate | State |
+|---|---|---|---|---|
+| **Layouts 0–7:** success | 6/8 | 7/8 | 8/8 | 7/8 |
+| Planning calls | 299 | 152 | 137 | 132 |
+| Model time (checks included) | 1761 s | 1533 s | 1247 s | 833 s |
+| **Layouts 0–12:** success | 11/13 | – | 13/13 | 12/13 |
+| Planning calls | 420 | – | 230 | 185 |
+| Model time to the first grasp | 686 s | – | **190 s** | **181 s** |
+| Model time (checks included) | 2385 s | – | 1992 s | **1058 s** |
+| Cost | $11.71 | – | $10.72 (planning $6.48, checks $4.24) | **$4.71** |
 
-- **Shown:** the time to the first grasp. The criterion fixed before the runs was met on 8 new layouts (lower in all 8).
+- **Shown for "locate":** the time to the first grasp. The criterion fixed before the runs was met on 8 new layouts (lower in all 8).
+- **Shown for "state":** cost and model time. Geometric mean of the ratios to stock 0.36 [0.28, 0.49] and 0.38 [0.28, 0.51], lower in 12 of 13 layouts, p < 0.001; where both succeeded 0.31 and 0.31, lower in 11 of 11. The API was faster that day (91 against 80 output tokens per second); by output tokens the ratio of the sums is 0.50, not 0.44. The state check's limits and the instructions also differ from "locate", so the gain over it is not due to the pictures alone. The one failure (layout 5) lost bowls several times; stock failed there too. Details: `results/no-picture-checks-layouts-0-12.md`.
 - **Where that gain comes from:** the stock agent's first call, which always ends in the same opening move, takes 186 of its 686 s. Not asking for it saves that much. The rest, about 500 s down to 190 s, comes with being told where the bowls are and with planning several moves per call; "check" alone, without locating, did not shorten this part (layouts 0–7: stock 425 s, check 476 s, locate 104 s).
-- **Not shown:** the total model time. The geometric mean of the ratios is 0.78 (95 % interval 0.58 to 1.03, p = 0.22). Nor can this many episodes say anything about a difference in success.
-- **Fewer calls hardly made it cheaper.** On layouts 0–12 the planning calls fell by 45 %, and so did their cost ($11.71 → $6.48). The picture checks then cost $4.24, so only 8 % was saved. Without the checks the saving might be close to 45 %, but that assumes the agent would act the same, which has not been tested.
+- **Not shown for "locate":** the total model time. The geometric mean of the ratios is 0.78 (95 % interval 0.58 to 1.03, p = 0.22). Nor can this many episodes say anything about a difference in success.
+- **With picture checks, fewer calls hardly made it cheaper.** On layouts 0–12 the planning calls fell by 45 %, and so did their cost ($11.71 → $6.48). The picture checks then cost $4.24, so only 8 % was saved. Without the checks ("state") 60 % was saved: more than the 45 % expected, because the 41 sequences that were stopped in "locate" (4 in "state") had each cost another planning call.
 - **Half the calls is not half the time.** "Check" halved the calls (299 → 152), but the output tokens only fell from 142,000 to 123,000: the thinking moved into fewer, longer calls. With sequences and no checks (layouts 3–7) there were even more tokens than with the stock agent (97,000 against 87,000). For Opus 5.6, playing several moves per call has therefore not been shown to save time by itself. rah's records with Fable 5.2 look better than that. This is an open question for the joint experiment.
 - Stock and locate ran on different days, at 80 and 90 output tokens per second. Part of the difference in time may be the speed of the API.
 - The call limit was 60 for the stock agent on layouts 3–12 and 40 everywhere else. Three episodes used all their calls: stock on layout 5 (60, failed), check on layout 7 (40, failed) and stock on layout 2 (40, succeeded with the last one).
@@ -100,7 +102,7 @@ The first two rows cover all 377 looks. Opus was asked about 114 of them: all 38
 - **The audit can explain why rah's methods work.** Planning ahead asks for the next motion "assuming this one succeeds". That is nearly the audit's question without pictures. The audit measures how often such an answer is the one the model would have given after looking (89 % of the agreement on repeating). In rah's records 9 of 14 answers planned ahead were used and 5 were dropped by the checks after the motion. Nobody has compared the two directly yet.
 - **We shorten different parts of the time.** All five of rah's fast runs spend 15.7 to 19.5 s on two calls before the robot first moves. That is the part that locating first shortens. The two have not been combined yet.
 - **What overlaps is not claimed as new.** Sequences are rah's waypoints, and rah has an arrival check too. Locating uses the same geometry as rah's `locate`; the difference is that a small model does it before the planning model is asked, instead of the planning model calling a tool.
-- **I propose to leave my picture check out of the combined method,** because of the 4.6 %. rah's "looking while moving" does the same job without waiting.
+- **I propose to leave my picture check out of the combined method,** because of the 4.6 % and of the result of "state". The free check of the robot's state stays. rah's "looking while moving" does the same job without waiting.
 
 Conditions, layouts, timing, costs and the points rah has to decide for the next experiment are in **`joint-design.md`**.
 
