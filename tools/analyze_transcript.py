@@ -16,6 +16,7 @@ from pathlib import Path
 PRICES = {  # input, output, cache read, cache write (5m) in $ per million tokens
     "claude-sonnet-5-6": (2.0, 10.0, 0.10, 2.50),
     "claude-fable-5-2": (8.0, 40.0, 0.40, 10.0),
+    "claude-opus-5-6": (4.0, 20.0, 0.20, 5.0),
 }
 
 

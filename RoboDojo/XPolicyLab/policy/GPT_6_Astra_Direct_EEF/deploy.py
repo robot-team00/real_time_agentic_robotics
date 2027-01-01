@@ -12,6 +12,7 @@ from XPolicyLab.policy.GPT_6_Astra_Direct_EEF.inspect.policy import (
 )
 
 from .docs import eef_docs_from_joint_docs
+from .locate_first import locate_first, with_locate_first
 from .policy import EefAgentPolicy
 
 
@@ -76,7 +77,8 @@ def _cameras(task_env: Any):
 
 
 def _policy_factory(*, action_spec, env, task_env):
-    return EefAgentPolicy(
+    policy_class = with_locate_first(EefAgentPolicy) if locate_first(env) else EefAgentPolicy
+    return policy_class(
         action_spec=replace(
             action_spec, docs=eef_docs_from_joint_docs(action_spec.docs)
         ),

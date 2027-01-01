@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import sys
 import unittest
+import unittest.mock
 from pathlib import Path
 
 import numpy as np
@@ -24,8 +25,16 @@ sys.path.insert(0, str(REPO / "tools"))
 import fake_claude_api  # noqa: E402
 import test_claude_client as base  # noqa: E402
 from XPolicyLab.policy.GPT_6_Astra_Direct_EEF import policy as eef  # noqa: E402
-from XPolicyLab.policy.GPT_6_Astra_Direct_EEF import geometry, pose, realtime  # noqa: E402
+from XPolicyLab.policy.GPT_6_Astra_Direct_EEF import (  # noqa: E402
+    geometry,
+    locate_first,
+    pose,
+    realtime,
+)
 from XPolicyLab.policy.GPT_6_Astra_Direct_EEF.inspect.types import Observation  # noqa: E402
+
+
+real_complete = locate_first.claude_messages.complete
 
 
 def _camera(position, look_at):
@@ -131,7 +140,10 @@ class VariantTest(unittest.TestCase):
             "L4_INSPECT_USE_RECIPE": "0",
             **variant,
         }
-        return eef.EefAgentPolicy(
+        made = eef.EefAgentPolicy
+        if locate_first.locate_first(env):
+            made = locate_first.with_locate_first(made)
+        return made(
             action_spec=base.action_spec(),
             env=env,
             planner=self.world.plan,
@@ -457,6 +469,60 @@ class VariantTest(unittest.TestCase):
             outcome = policy._handle_motion("locate", arguments, observation)
             self.assertTrue(outcome.repairable)
             self.assertIn(message, outcome.tool_result)
+
+    def test_locate_first_opens_without_the_model_and_tells_it_the_places(self) -> None:
+        with unittest.mock.patch.object(locate_first, "CAMERA", "head"):
+            policy = self.start(
+                L4_INSPECT_LOCATE_FIRST="1", L4_INSPECT_RT_WAYPOINTS="6",
+                L4_INSPECT_RT_LOCATE="1", L4_INSPECT_RT_AHEAD="1",
+            )
+            first = policy.act(self.world.observation())
+            # The opening is played before the planning model has been asked anything.
+            self.assertEqual(first.meta["trace"]["opening"], locate_first.OPENING)
+            self.assertEqual(policy.calls, 0)
+            self.assertEqual(policy._moves, [])
+            self.world.play(first)
+            policy.confirm_executed(len(first.actions))
+            located = first.meta["trace"]["locate"]
+            self.assertEqual((located["status"], len(located["places"]), located["dropped"]),
+                             ("located", 2, []))
+            K, T = CAMERAS["head"]
+            # Without L4_INSPECT_LOCATE_TOP_Z the pixels are places on the table surface.
+            at = geometry.on_plane(geometry.pixel_ray(K, T, 260, 263), locate_first.TABLE_SURFACE_Z)
+            self.assertAlmostEqual(located["places"][0]["x"], at[0], places=3)
+            self.assertAlmostEqual(located["places"][0]["y"], at[1], places=3)
+            # What the opening did not cover of the small call is charged with the next decision.
+            policy._owed_s = 1.25
+            second = policy.act(self.world.observation())
+            self.assertGreaterEqual(second.meta["realtime_charge_s"], 1.25)
+            self.assertIsNone(policy._owed_s)
+            self.world.play(second)
+            self.run_episode(policy)
+        texts = self.user_texts(policy)
+        told = [text for text in texts if "fixed opening move" in text]
+        self.assertEqual(len(told), 1)
+        self.assertIn("left bowl: stands at x", told[0])
+        self.assertIn("without calling locate", told[0])
+        self.assertIn("left_z=0.920", told[0])
+        self.assert_history_was_only_appended_to()
+
+    def test_locate_first_goes_on_when_the_opening_or_the_answer_fails(self) -> None:
+        with unittest.mock.patch.object(locate_first, "CAMERA", "head"), \
+                unittest.mock.patch.object(
+                    locate_first.claude_messages, "complete",
+                    side_effect=lambda client, request, **kw: (
+                        (_ for _ in ()).throw(RuntimeError("down"))
+                        if "format" in request.get("output_config", {})
+                        else real_complete(client, request, **kw)
+                    ),
+                ):
+            policy = self.start(L4_INSPECT_LOCATE_FIRST="1")
+            self.world.refuse_plans = {1}
+            chunks = self.run_episode(policy)
+        self.assertNotIn("opening", chunks[0])
+        self.assertEqual(chunks[0]["locate"]["status"], "failed")
+        self.assertFalse(any("fixed opening move" in text for text in self.user_texts(policy)))
+        self.assert_history_was_only_appended_to()
 
     def test_a_sequence_stops_when_closed_jaws_hold_nothing(self) -> None:
         policy = self.start(L4_INSPECT_RT_WAYPOINTS="6", L4_INSPECT_RT_GRASP_CHECK="1")

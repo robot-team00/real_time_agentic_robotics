@@ -16,6 +16,7 @@ import yaml
 from XPolicyLab.utils.live_frames import LiveFrameRecorder
 from XPolicyLab.utils.process_data import decode_image_bit
 
+from .. import disturb
 from .embodiment_docs import ARX_X5_JOINT_DOCS, build_arx_x5_docs
 from .policy import (
     CapabilityFailure,
@@ -664,6 +665,7 @@ def eval_one_episode(
         realtime = realtime_settings(env)
         if realtime is not None:
             _start_realtime(TASK_ENV, realtime, float(action_spec.control_hz))
+        disturb.install(TASK_ENV, env)
         while not TASK_ENV.is_episode_end():
             observation_frame_start = video_frame_counts(TASK_ENV)
             # Wall-clock times of the turn's three parts, for the latency accounting.

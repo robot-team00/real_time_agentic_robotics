@@ -235,6 +235,11 @@ class FakeClaude:
         effort = (request.get("output_config") or {}).get("effort")
         if effort is not None and effort not in EFFORT_LEVELS:
             raise bad(f"output_config.effort: Input should be one of {EFFORT_LEVELS}")
+        form = (request.get("output_config") or {}).get("format")
+        if form is not None and (
+            form.get("type") != "json_schema" or not isinstance(form.get("schema"), dict)
+        ):
+            raise bad("output_config.format: a json_schema with a schema is required")
         if request.get("speed") not in (None, "standard", "fast"):
             raise bad("speed: Input should be 'standard' or 'fast'")
         for index, tool in enumerate(request.get("tools") or []):
@@ -471,6 +476,15 @@ class FakeClaude:
             if "_z=" in text or "Joint state:" in text:
                 observed = text
                 break
+        form = (request.get("output_config") or {}).get("format")
+        if form and "objects" in form["schema"].get("properties", {}):
+            # The small call that points at the objects (locate_first.py): two rims, always there.
+            rims = [("left_bowl", 260, 263, 29), ("right_bowl", 394, 250, 29)]
+            text = json.dumps({"objects": [
+                {"name": name, "middle": {"u": u, "v": v},
+                 "leftmost": {"u": u - r, "v": v}, "rightmost": {"u": u + r, "v": v}}
+                for name, u, v, r in rims]})
+            return [{"type": "text", "text": text}], "end_turn", None
         opening, self._opened = not self._opened, True
         if self.script == "refuse":
             return [], "refusal", {
@@ -635,7 +649,9 @@ class FakeClaude:
                     record["earlier_turns_unchanged"] = rendered[: len(head)] == head
                 else:
                     record["earlier_turns_unchanged"] = None
-                self._previous = rendered
+                if not (request.get("output_config") or {}).get("format"):
+                    # The locating call is a conversation of its own, beside the planner's.
+                    self._previous = rendered
                 last_thinking = self._check_thinking(request)
                 if self.script in ("overloaded", "stream-error") and not self._failed_once:
                     self._failed_once = True
