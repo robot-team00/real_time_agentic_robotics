@@ -23,12 +23,28 @@ are not paired comparisons; `ledger.jsonl` has every episode.
 
 ## Files
 
-- `ledger.jsonl`: one line per episode (id `stage/task/layout/model/method/`, success, task
-  time, calls, cost by key variable, paths of the log folder and transcript on the pod). The
-  transcripts themselves are not in the repository.
-- `recovery.csv`: per episode, model calls labelled progress, check or recovery by the fixed
-  rules of `tools/label_recovery.py`. No hand corrections were made; on the one episode read by
-  hand the rules undercounted recovery calls (17 against 23).
+```
+docs/paper-experiments/
+  README.md       this page: method names, caveats and the result tables
+  EPISODES.md     index of all 159 episodes, with a link to each folder
+  ledger.jsonl    one line per episode (success, task time, calls, cost by key variable, folder)
+  recovery.csv    model calls labelled progress, check or recovery, per episode
+  episodes/<stage>/<task>/<model>-<method>-layout<NN>/
+      transcript.json   every model call: request, answer, timing, token use
+      eval.log.gz       the simulator and agent log of the run
+      variant.env       the settings of the run (key entries are variable names, not keys)
+      commit.txt        the commit the run started from
+      result.json       RoboDojo's result file
+      videos/           head.mp4, left_wrist.mp4, right_wrist.mp4
+```
+
+Stages: `trial` and `trial_models` (one first try per task and model), `tasks` (combined
+against baseline on eight tasks), `models` (Fable and Astra on `stack_bowls`), `ablation`
+(`stack_bowls`, removing one part), `ablation2` and `addone` (`stack_blocks`, removing one part
+and adding one part), `redo` (`no_locate_first` on other tasks, stopped early).
+
+`recovery.csv` comes from the fixed rules of `tools/label_recovery.py`. No hand corrections were
+made; on the one episode read by hand the rules undercounted recovery calls (17 against 23).
 
 Not run or not finished: `build_tower` and `fill_pen_holder` (dropped as too long), the
 disturbance cases (dropped), and stage `redo` (`no_locate_first` on the other tasks), which was
