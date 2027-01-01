@@ -14,6 +14,15 @@ works and the first steps of the experiment. Read both at the start of a session
 first, until your author has a baseline run of the agent. Where they disagree, `POD_STATUS.md` is
 right.
 
+## Paper stage (from 2027-01-01)
+
+The experiments are finished and the next step is writing the paper. Work continues on branch
+`combined` and its successors; `rah` and `cho` are not updated any more. Read
+`docs/paper-experiments/PAPER_HANDOFF.md` first: what was run, what the data supports and does
+not support, related work to check, and a suggested outline. The result data of every episode,
+videos included, is in `docs/paper-experiments/` by the authors' decision; the rule below about
+not committing result files and videos does not apply to that folder.
+
 ## What this repository is
 
 - `RoboDojo/`: a vendored copy of the RoboDojo benchmark, carrying an unofficial port to Isaac Sim 6.1
